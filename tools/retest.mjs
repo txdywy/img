@@ -167,6 +167,10 @@ async function toggle(page, want) {
   else {
     await page.locator('#caption-date').fill('2008.8.8');
     if (!(await state(page)).on) failed.push('2: writing a date on 出游纪念 does not turn the date on');
+    await page.locator('#caption-on').uncheck();
+    if (!(await page.locator('#caption-date').isVisible())) failed.push('2: turning off the place hides the date field');
+    await page.locator('#caption-date').fill('');
+    if ((await state(page)).on) failed.push('2: clearing the date leaves the switch on');
   }
   await page.locator('#words [data-close-sheet]').click();
   await page.setInputFiles('#file', await photo(page, '#4c78c8', '2019:10:01 10:00:00'));
@@ -182,6 +186,23 @@ async function toggle(page, want) {
   await page.locator('#words summary').click();
   const empty = await page.locator('#caption-date').inputValue();
   if (empty !== '') failed.push(`2: 改字 shows ${empty} for a photo without a date`);
+  await context.close();
+}
+
+// If the page stays open past midnight, "today" means the day of the tap.
+{
+  const {context, page} = await newPage();
+  const now = new Date(2026, 10, 30, 23, 59);
+  await page.clock.setFixedTime(now);
+  await page.setInputFiles('#file', await photo(page, '#4c78c8'));
+  await ready(page);
+  await chooseTrip(page);
+  await page.clock.setFixedTime(new Date(2026, 11, 1, 0, 5));
+  await toggle(page, true);
+  await page.locator('#words summary').click();
+  if (await page.locator('#caption-date').inputValue() !== '2026.12.1') {
+    failed.push('2: a page left open past midnight adds the previous date when choosing today');
+  }
   await context.close();
 }
 
@@ -226,6 +247,52 @@ async function toggle(page, want) {
   await waitFor(page, () => !document.querySelector('#result-dialog').open);
   const hint = await text(page, '#bar-hint');
   if (hint.includes('已保存') || hint.includes('还没存好')) failed.push(`3: the bar guesses whether the download was kept (${hint})`);
+  const warns = await page.evaluate(() => {
+    const exit = new Event('beforeunload', {cancelable: true});
+    window.dispatchEvent(exit);
+    return exit.defaultPrevented;
+  });
+  if (!warns) failed.push('3: clicking download removes the exit guard before the browser confirms a file');
+  await context.close();
+}
+
+// Changing the frame while JPEG encoding is in progress invalidates that export.
+{
+  const {context, page} = await newPage(() => {
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+      return toBlob.call(this, blob => { window.finishExport = () => callback(blob); }, ...args);
+    };
+  });
+  await page.setInputFiles('#file', await photo(page, '#c8784c'));
+  await ready(page);
+  await page.locator('#bar-main').click();
+  if (!(await waitFor(page, () => typeof window.finishExport === 'function'))) {
+    throw new Error('3: timed out waiting for the JPEG encoder');
+  }
+  await page.locator('#frames button').nth(1).click();
+  await page.evaluate(() => window.finishExport());
+  await ready(page);
+  if (await page.locator('#result-dialog').isVisible()) failed.push('3: a frame changed mid-export, but the old file is offered');
+  await context.close();
+}
+
+// iOS versions before native dialog support can still use the app.
+{
+  const {context, page} = await newPage(() => {
+    Element.prototype.replaceChildren = undefined;
+    Element.prototype.scrollTo = undefined;
+    HTMLDialogElement.prototype.showModal = undefined;
+    HTMLDialogElement.prototype.close = undefined;
+  });
+  await page.locator('#help-open').click();
+  await page.locator('#help-dialog form button').click();
+  await page.setInputFiles('#file', await photo(page, '#4c78c8'));
+  await ready(page);
+  await page.locator('#dock-view').click();
+  await page.locator('#frame-dialog').waitFor({state: 'visible'});
+  await page.keyboard.press('Escape');
+  await page.locator('#frame-dialog').waitFor({state: 'hidden'});
   await context.close();
 }
 

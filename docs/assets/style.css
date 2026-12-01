@@ -235,7 +235,7 @@ details[open] .chevron, [aria-expanded="true"] .chevron { transform: rotate(225d
 .caption-input { display: flex; gap: .5rem; min-width: 0; }
 .caption-input input { flex: 1 1 auto; min-width: 0; }
 .caption-input .button { flex: 0 0 auto; padding-inline: .9rem; }
-.caption-row { grid-column: 1 / -1; }
+.caption-row { margin-top: .5rem; }
 .words-body input[type="text"] { min-height: var(--tap); width: 100%; padding: .35rem .6rem; font-size: 1.125rem; color: var(--ink); background: var(--panel); border: 1px solid var(--edge); border-radius: .5rem; }
 
 /* Footer */
@@ -246,6 +246,11 @@ details[open] .chevron, [aria-expanded="true"] .chevron { transform: rotate(225d
 dialog { width: min(100% - 1.5rem, 34rem); max-height: calc(100% - 2rem); padding: 0; border: 1px solid var(--line); border-radius: 1rem; background: var(--panel); color: var(--ink); box-shadow: 0 12px 50px #33292345; }
 dialog:not([open]) { display: none; }
 dialog::backdrop { background: #32231995; }
+.dialog-fallback[open] {
+  position: fixed; top: 50%; left: 50%; z-index: 10; width: calc(100% - 1.5rem); max-width: 34rem;
+  margin: 0; transform: translate(-50%, -50%); overflow: auto;
+}
+.dialog-fallback-backdrop { position: fixed; z-index: 9; top: 0; right: 0; bottom: 0; left: 0; background: #32231995; }
 .dialog-inner { padding: 1.3rem; }
 .dialog-inner h2 { margin-bottom: .55rem; }
 .dialog-inner ol { padding-inline-start: 1.55rem; margin-block: .5rem 1rem; }
@@ -475,14 +480,14 @@ dialog::backdrop { background: #32231995; }
   .sheet summary, .dock-tools .dock-view { padding-inline: .5rem; font-size: 1rem; }
   .dock-tools .icon { display: none; }
 }
-/* Very large text on a narrow phone (200% text on a 375px phone is under 12rem):
-   the save window takes the whole screen with full-width buttons, so no word is cut
-   off or broken letter by letter. */
-@media (max-width: 12rem) {
+/* With very large text, keep the preview above the longer instructions and
+   leave the whole width for the action labels. */
+@media (max-width: 14rem) {
   #result-dialog { width: 100%; max-width: 100%; height: 100%; max-height: 100%; margin: 0; border: 0; border-radius: 0; }
-  #result-dialog .dialog-inner { padding: .75rem; }
+  #result-dialog .dialog-inner { display: flex; flex-direction: column; padding: .75rem; }
   #result-dialog h2 { font-size: 1.15rem; }
-  #result-image { max-height: 30vh; margin-block: .5rem; }
+  #result-image { max-height: 22vh; margin-block: .35rem; }
+  #result-dialog .result-lead, #result-dialog .result-help, #result-dialog .result-foot { order: 1; }
   #result-dialog .result-foot { margin: 0 -.75rem -.75rem; padding: .5rem .75rem .75rem; }
   #result-dialog .result-actions { flex-direction: column; }
   #result-dialog .result-actions form { width: 100%; }

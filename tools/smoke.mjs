@@ -19,8 +19,8 @@ try {
   const shots = process.env.SHOT_DIR;
   if (shots) await mkdir(shots, {recursive: true});
   // The preview redraws on the next animation frame, so wait for it rather than read at once.
-  const waitFor = async (page, check, arg) => {
-    for (let tries = 0; tries < 30; tries++) {
+  const waitFor = async (page, check, arg, attempts = 30) => {
+    for (let tries = 0; tries < attempts; tries++) {
       if (await page.evaluate(check, arg)) return true;
       await page.waitForTimeout(100);
     }
@@ -95,6 +95,47 @@ try {
     await page.close();
   }
 
+  // Use the production hostname with local files and a stub Google tag.
+  {
+    const context = await browser.newContext({serviceWorkers: 'block'});
+    const origin = 'https://img.hackx64.eu.org';
+    let tagRequests = 0;
+    await context.route(`${origin}/**`, async route => {
+      const {pathname, search} = new URL(route.request().url());
+      await route.fulfill({response: await route.fetch({url: new URL(pathname + search, url).href})});
+    });
+    await context.route('https://www.googletagmanager.com/gtag/js?**', route => {
+      if (++tagRequests === 1) return route.abort();
+      return route.fulfill({contentType: 'text/javascript', body: 'window.testTagLoaded = true;'});
+    });
+    const page = await context.newPage();
+    await page.goto(origin);
+    const setConsent = async allowed => {
+      await page.locator('#analytics-open').click();
+      await page.locator('#analytics-choice').setChecked(allowed);
+      await page.locator('#analytics-save').click();
+    };
+    if (tagRequests) errors.push('GA: Google tag loaded before consent');
+    const failedRequest = page.waitForEvent('requestfailed', {predicate: request => request.url().includes('/gtag/js')});
+    await setConsent(true);
+    await failedRequest;
+    if (!(await waitFor(page, () => !document.querySelector('script[src*="/gtag/js"]')))) {
+      errors.push('GA: failed script was not removed');
+    }
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    if (!(await waitFor(page, () => window.testTagLoaded))) errors.push('GA: tag did not retry when the browser came online');
+    await page.locator('#frames button').nth(1).click();
+    const events = () => page.evaluate(() => Array.from(window.dataLayer).filter(entry => entry[0] === 'event').map(entry => entry[1]));
+    const before = await events();
+    if (tagRequests !== 2 || before.join() !== 'page_view,frame_selected') errors.push(`GA: unexpected opt-in events: ${before.join()}`);
+    const second = await context.newPage();
+    await second.goto(origin);
+    await second.evaluate(() => localStorage.clear());
+    await page.locator('#frames button').nth(2).click();
+    if ((await events()).length !== before.length) errors.push('GA: events continued after another tab cleared consent');
+    await context.close();
+  }
+
   // The saved copy: after one visit the page opens again even with no connection,
   // which means every file came from the phone rather than the network.
   {
@@ -103,20 +144,22 @@ try {
     const page = await context.newPage();
     page.on('pageerror', error => errors.push(`${at} page: ${error.message}`));
     await page.goto(url);
-    await page.locator('#preview').waitFor({state: 'visible'});
-    const ready = await page.evaluate(() => Promise.race([
-      navigator.serviceWorker.ready.then(() => true),
-      new Promise(resolve => setTimeout(() => resolve(false), 10000)),
-    ]));
-    if (!ready) errors.push(`${at}: the service worker did not start`);
-    await page.reload();
-    await page.locator('#preview').waitFor({state: 'visible'});
-    if (!(await page.evaluate(() => Boolean(navigator.serviceWorker.controller)))) errors.push(`${at}: the second visit is not using the saved copy`);
-    await context.setOffline(true);
-    await page.reload();
-    const offline = await page.locator('#preview').waitFor({state: 'visible', timeout: 10000}).then(() => true, () => false);
-    if (!offline) errors.push(`${at}: the page does not open without a connection`);
-    await context.setOffline(false);
+    // Use page.evaluate polling so the site's CSP stays enabled on Playwright 1.49.
+    if (!(await waitFor(page, () => Boolean(navigator.serviceWorker.controller), undefined, 100))) {
+      throw new Error(`${at}: the service worker did not take control`);
+    }
+    server.goOffline();
+    const returning = await context.newPage();
+    returning.on('pageerror', error => errors.push(`${at} page: ${error.message}`));
+    await returning.goto(url, {timeout: 10000});
+    const ready = await waitFor(returning, () => window.frameAppReady && navigator.serviceWorker.controller);
+    if (!ready || await returning.locator('#frames button').count() < 1) {
+      errors.push(`${at}: the editor does not start on the first visit without a connection`);
+    }
+    await returning.setInputFiles('#file', join(docs, 'assets', 'example.webp'));
+    if (!(await waitFor(returning, () => !document.querySelector('#save').disabled))) {
+      errors.push(`${at}: cannot open a photo offline`);
+    }
     await context.close();
   }
 } finally {
@@ -127,4 +170,4 @@ if (errors.length) {
   console.error(errors.join('\n'));
   process.exit(1);
 }
-console.log('OK: page loads, imports a photo, frames it and downloads a JPG on desktop and two phone sizes; phone layout checks pass; a second visit opens from the saved copy, also offline');
+console.log('OK: JPG export on desktop and two phone sizes; phone layout, analytics consent and first offline return');

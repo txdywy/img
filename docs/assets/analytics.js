@@ -1,31 +1,37 @@
-import {openDialog, closeDialog} from './dialog.js?v=21';
+import {openDialog, closeDialog} from './dialog.js?v=22';
 
 // Set this to the Measurement ID of the production GA4 web stream.
 const measurementId = 'G-E4XXBC3ML7';
 const key = 'shiguang-analytics';
 let enabled = false;
-let started = false;
+let tagScript = null;
+let inTabChoice = null;
 
 function preference() {
   try {
-    const value = localStorage.getItem(key);
-    return value === null ? null : value === 'on';
+    return localStorage.getItem(key) === 'on';
   } catch {
     return null;
   }
 }
 
 function start() {
-  if (started) return;
-  started = true;
-  window.dataLayer = window.dataLayer || [];
-  window.gtag = function () { window.dataLayer.push(arguments); };
-  window.gtag('js', new Date());
-  window.gtag('config', measurementId, {send_page_view: false, allow_google_signals: false, allow_ad_personalization_signals: false});
-  window.gtag('event', 'page_view', {page_location: location.origin + location.pathname, page_referrer: ''});
+  if (tagScript) return;
+  if (!window.gtag) {
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = function () { window.dataLayer.push(arguments); };
+    window.gtag('js', new Date());
+    window.gtag('config', measurementId, {send_page_view: false, allow_google_signals: false, allow_ad_personalization_signals: false});
+    window.gtag('event', 'page_view', {page_location: location.origin + location.pathname, page_referrer: ''});
+  }
   const script = document.createElement('script');
   script.async = true;
   script.src = 'https://www.googletagmanager.com/gtag/js?id=' + measurementId;
+  script.addEventListener('error', () => {
+    script.remove();
+    tagScript = null;
+  });
+  tagScript = script;
   document.head.append(script);
 }
 
@@ -39,7 +45,7 @@ function apply(choice) {
 // in one tab also stops events from tabs that are already open.
 export function track(event) {
   if (!enabled) return;
-  if (preference() === false) {
+  if ((inTabChoice === null ? preference() : inTabChoice) === false) {
     apply(false);
     return;
   }
@@ -53,8 +59,11 @@ export function setupAnalytics() {
   const choice = document.querySelector('#analytics-choice');
   apply(preference() === true);
   window.addEventListener('storage', event => {
-    if (event.key === key) apply(event.newValue === 'on');
+    if (event.storageArea !== localStorage || (event.key !== key && event.key !== null)) return;
+    inTabChoice = null;
+    apply(preference() === true);
   });
+  window.addEventListener('online', () => { if (enabled) start(); });
   button.hidden = false;
   button.addEventListener('click', () => {
     choice.checked = enabled;
@@ -63,8 +72,10 @@ export function setupAnalytics() {
   document.querySelector('#analytics-save').addEventListener('click', () => {
     try {
       localStorage.setItem(key, choice.checked ? 'on' : 'off');
+      inTabChoice = null;
     } catch {
       // The choice still applies in this tab when storage is unavailable.
+      inTabChoice = choice.checked;
     }
     apply(choice.checked);
     closeDialog(dialog);

@@ -5,6 +5,19 @@ const openers = new WeakMap();
 const layers = [];
 let ownBacks = 0;
 
+export function keepTabInside(event, container) {
+  const controls = Array.from(container.querySelectorAll('summary, button:not(:disabled), input:not(:disabled), a[href]'))
+    .filter(control => control.getClientRects().length > 0);
+  if (!controls.length) return;
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const active = document.activeElement;
+  if (!container.contains(active) || active === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
+
 // Call when a sheet or window opens; close() runs if Back is pressed.
 export function pushLayer(close) {
   const layer = {close};
@@ -44,26 +57,48 @@ function restore(dialog) {
 }
 
 export function openDialog(dialog, opener = document.activeElement) {
+  if (dialog.hasAttribute('open')) return;
   openers.set(dialog, opener);
   dialog.layer = pushLayer(() => closeDialog(dialog));
   if (typeof dialog.showModal === 'function') {
     dialog.showModal();
     return;
   }
+  const backdrop = document.createElement('div');
+  backdrop.className = 'dialog-fallback-backdrop';
+  dialog.parentNode.insertBefore(backdrop, dialog);
+  dialog.fallbackBackdrop = backdrop;
+  dialog.classList.add('dialog-fallback');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('open', '');
-  const first = dialog.querySelector('[autofocus], button, a[href]');
+  const first = Array.from(dialog.querySelectorAll('[autofocus], button, a[href], summary'))
+    .find(control => control.getClientRects().length > 0);
   if (first) first.focus();
 }
 
 export function closeDialog(dialog) {
-  if (typeof dialog.close === 'function') {
+  if (!dialog.fallbackBackdrop && typeof dialog.close === 'function') {
     if (dialog.open) dialog.close();
     return;
   }
   if (!dialog.hasAttribute('open')) return;
   dialog.removeAttribute('open');
+  dialog.fallbackBackdrop.remove();
+  dialog.fallbackBackdrop = null;
   dialog.dispatchEvent(new Event('close'));
 }
+
+document.addEventListener('keydown', event => {
+  const dialog = document.querySelector('.dialog-fallback[open]');
+  if (!dialog) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeDialog(dialog);
+  } else if (event.key === 'Tab') {
+    keepTabInside(event, dialog);
+  }
+});
 
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.addEventListener('close', () => {
@@ -73,7 +108,7 @@ for (const dialog of document.querySelectorAll('dialog')) {
   });
   for (const form of dialog.querySelectorAll('form[method="dialog"]')) {
     form.addEventListener('submit', event => {
-      if (typeof dialog.close === 'function') return;
+      if (!dialog.fallbackBackdrop) return;
       event.preventDefault();
       closeDialog(dialog);
     });
