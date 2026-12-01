@@ -19,8 +19,8 @@ try {
   const shots = process.env.SHOT_DIR;
   if (shots) await mkdir(shots, {recursive: true});
   // The preview redraws on the next animation frame, so wait for it rather than read at once.
-  const waitFor = async (page, check, arg) => {
-    for (let tries = 0; tries < 30; tries++) {
+  const waitFor = async (page, check, arg, attempts = 30) => {
+    for (let tries = 0; tries < attempts; tries++) {
       if (await page.evaluate(check, arg)) return true;
       await page.waitForTimeout(100);
     }
@@ -144,7 +144,10 @@ try {
     const page = await context.newPage();
     page.on('pageerror', error => errors.push(`${at} page: ${error.message}`));
     await page.goto(url);
-    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), null, {timeout: 10000});
+    // Use page.evaluate polling so the site's CSP stays enabled on Playwright 1.49.
+    if (!(await waitFor(page, () => Boolean(navigator.serviceWorker.controller), undefined, 100))) {
+      throw new Error(`${at}: the service worker did not take control`);
+    }
     server.goOffline();
     const returning = await context.newPage();
     returning.on('pageerror', error => errors.push(`${at} page: ${error.message}`));

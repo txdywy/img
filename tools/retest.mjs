@@ -267,7 +267,9 @@ async function toggle(page, want) {
   await page.setInputFiles('#file', await photo(page, '#c8784c'));
   await ready(page);
   await page.locator('#bar-main').click();
-  await page.waitForFunction(() => window.finishExport);
+  if (!(await waitFor(page, () => typeof window.finishExport === 'function'))) {
+    throw new Error('3: timed out waiting for the JPEG encoder');
+  }
   await page.locator('#frames button').nth(1).click();
   await page.evaluate(() => window.finishExport());
   await ready(page);

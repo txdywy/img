@@ -533,7 +533,9 @@ async function largeTextFlow(setup, photos) {
   await shoot(page, setup, '1-picked');
   await page.locator('#bar-main').click();
   await page.locator('#result-dialog').waitFor({state: 'visible'});
-  await page.waitForFunction(() => document.querySelector('#result-image').naturalWidth > 0);
+  if (!(await waitFor(page, () => document.querySelector('#result-image').naturalWidth > 0))) {
+    errors.push(`${at}: the result image did not load`);
+  }
   const result = await page.evaluate(() => {
     const title = document.querySelector('#result-title').getBoundingClientRect();
     const broken = [...document.querySelectorAll('#result-dialog .result-actions .button')].filter(el => el.offsetParent)
