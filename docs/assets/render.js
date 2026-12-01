@@ -425,8 +425,8 @@ export function fixedLayout(frame, width, height, text = '') {
 // Largest layout that does not enlarge the photo, within limit and maxPixels.
 export function layout(image, frame, options, limit, maxPixels = Infinity) {
   const form = shape(image, frame, options);
-  const opening = Math.max(form.width - 2 * form.border, form.height - form.border * (1 + form.bottom));
-  const k = Math.min(Math.max(image.width, image.height) / opening, limit / Math.max(form.width, form.height),
+  const opening = {x: 0, y: 0, w: form.width - 2 * form.border, h: form.height - form.border * (1 + form.bottom)};
+  const k = Math.min(1 / placement(image, options, opening).zoom, limit / Math.max(form.width, form.height),
     Math.sqrt(maxPixels / (form.width * form.height)));
   return scaled(form, k);
 }

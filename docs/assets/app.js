@@ -1,8 +1,8 @@
-import {frames, categories, byId} from './frames.js?v=21';
-import {fixedLayout, layout, layoutInBox, paint, photoRatio, placement} from './render.js?v=21';
-import {setupAnalytics, track} from './analytics.js?v=21';
-import {openDialog, pushLayer, releaseLayer} from './dialog.js?v=21';
-import {photoDate} from './photo-date.js?v=21';
+import {frames, categories, byId} from './frames.js?v=22';
+import {fixedLayout, layout, layoutInBox, paint, photoRatio, placement} from './render.js?v=22';
+import {setupAnalytics, track} from './analytics.js?v=22';
+import {closeDialog, keepTabInside, openDialog, pushLayer, releaseLayer} from './dialog.js?v=22';
+import {photoDate} from './photo-date.js?v=22';
 
 const $ = id => document.getElementById(id);
 const stage = $('stage');
@@ -60,6 +60,7 @@ let options = {...defaults};
 let category = 'all';
 let expanded = false;
 let importVersion = 0;
+let editVersion = 0;
 let reading = false;
 let exporting = false;
 let animation = 0;
@@ -69,6 +70,7 @@ let crop = null;
 let pan = null;
 let resultUrl = '';
 let resultFile = null;
+let resultVersion = -1;
 // On iPhone (iOS 15 and 16, WebKit bug 231995), choosing 存储图像 in the share
 // sheet saves the photo but the share never finishes, and every later share fails
 // until the page is reloaded; iOS 14 had a similar fault (bug 216913). So the
@@ -85,7 +87,10 @@ let importProblem = '';
 let zoomed = false;
 // What the date switch just did, said once in the bar on phones.
 let stampNote = '';
-const today = new Date();
+function localDay() {
+  const now = new Date();
+  return {year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate()};
+}
 const captions = {
   blessing: {on: true, text: '福如东海 · 寿比南山'},
   birthday: {on: true, text: '生日快乐'},
@@ -94,18 +99,18 @@ const captions = {
 // The date on the frame, shared by every frame. Wanted: off until someone turns it on,
 // except on 出游纪念, which has always shown one. The date itself is one someone wrote
 // on 出游纪念 (typed; empty: no date at all), else the day the photo was taken (from the
-// photo itself), else today, but only once someone chose today for this photo (useToday):
+// photo itself), else today, but only once someone chose today for this photo (fallback):
 // a photo without a taken date never gets today printed on it by itself.
 // The sample photo shows today, as before.
-const stamp = {on: null, taken: null, typed: null, useToday: true};
-const todayParts = {year: today.getFullYear(), month: today.getMonth() + 1, day: today.getDate()};
+const stamp = {on: null, taken: null, typed: null, fallback: localDay()};
 const stampWanted = frame => stamp.on === null ? frame.caption === 'travel' : stamp.on;
-const stampHasDate = () => stamp.typed !== null || Boolean(stamp.taken) || stamp.useToday;
+const stampHasDate = () => stamp.typed !== null ? Boolean(stamp.typed.trim()) : Boolean(stamp.taken || stamp.fallback);
 const stampOn = frame => stampWanted(frame) && stampHasDate();
 function stampText() {
   if (stamp.typed !== null) return stamp.typed.trim();
-  if (!stamp.taken && !stamp.useToday) return '';
-  const {year, month, day} = stamp.taken || todayParts;
+  const date = stamp.taken || stamp.fallback;
+  if (!date) return '';
+  const {year, month, day} = date;
   return `${year}.${month}.${day}`;
 }
 const captionLabels = {
@@ -160,11 +165,12 @@ function updateSave() {
   save.disabled = !isUserPhoto || reading || exporting;
   $('save-text').textContent = exporting ? '正在制作…' : '做好这张照片';
   const hint = $('save-hint');
+  const pending = madeNotSaved && !resultDialog.hasAttribute('open');
   hint.textContent = savedNote ? '✓ 已保存。还可以再换个相框，或换一张照片'
-    : madeNotSaved && !resultDialog.open ? '还没存好。点「做好这张照片」接着存'
+    : pending ? '还没存好。点「做好这张照片」接着存'
     : isUserPhoto ? '先看成品，再保存' : '先选一张自己的照片';
   hint.classList.toggle('saved', savedNote);
-  hint.classList.toggle('pending', madeNotSaved && !resultDialog.open);
+  hint.classList.toggle('pending', pending);
   updateBar();
 }
 
@@ -185,7 +191,7 @@ function updateBar() {
   // Short enough to stay on one line, even with large text.
   const problem = $('save-status').textContent ? '没做好，请再点一次保存' : importProblem;
   const hint = $('bar-hint');
-  const pending = madeNotSaved && !resultDialog.open;
+  const pending = madeNotSaved && !resultDialog.hasAttribute('open');
   hint.textContent = problem || (savedNote ? '✓ 已保存，还可以再换相框'
     : pending ? `还没存好，再点「${make}」`
     // What the date switch just did, until the next change.
@@ -213,7 +219,7 @@ function downscale(source, longest) {
 // iPhones cap the memory all canvases may use together, and a dropped canvas
 // keeps its share until the browser gets round to freeing it. A full-size photo
 // takes about 50 MB, so each new photo frees the old copies straight away.
-function release(source, keep) {
+function release(source, keep = []) {
   if (!source || keep.includes(source)) return;
   if (source.close) source.close();
   else if (typeof HTMLCanvasElement === 'function' && source instanceof HTMLCanvasElement) {
@@ -224,9 +230,17 @@ function release(source, keep) {
 
 function setImage(photo) {
   const old = [image, previewSource, thumbSource];
+  let nextPreview, nextThumb;
+  try {
+    nextPreview = downscale(photo, previewEdge);
+    nextThumb = downscale(nextPreview, Math.max(tileWidth, tileHeight) * 2);
+  } catch (error) {
+    for (const source of new Set([photo, nextPreview, nextThumb])) release(source, old);
+    throw error;
+  }
   image = photo;
-  previewSource = downscale(photo, previewEdge);
-  thumbSource = downscale(previewSource, Math.max(tileWidth, tileHeight) * 2);
+  previewSource = nextPreview;
+  thumbSource = nextThumb;
   const keep = [image, previewSource, thumbSource];
   for (const source of new Set(old)) release(source, keep);
 }
@@ -368,7 +382,8 @@ function drawGallery() {
     button.append(thumbnail, caption, mark);
     entries.append(button);
   }
-  grid.replaceChildren(entries);
+  grid.textContent = '';
+  grid.appendChild(entries);
   updateFrameSelection();
   scheduleLayout();
 }
@@ -510,14 +525,17 @@ async function importPhoto(file) {
   try {
     const [photo, taken] = await Promise.all([readPhoto(file), photoDate(file)]);
     if (version !== importVersion) {
-      if (photo.close) photo.close();
+      release(photo);
       return;
     }
     const first = !isUserPhoto;
     setImage(photo);
+    editVersion++;
+    closeDialog(resultDialog);
+    clearResult();
     stamp.taken = taken;
     stamp.typed = null;
-    stamp.useToday = false;
+    stamp.fallback = null;
     // The date was wanted, but this photo does not say when it was taken: say so once,
     // instead of printing today on it.
     stampNote = !taken && stampWanted(selected) ? '这张没有拍照日期，先不印' : '';
@@ -661,6 +679,7 @@ function applyAdjustment(next) {
 // Any change to the user's photo after saving it needs saving again.
 function markEdited() {
   if (!isUserPhoto) return;
+  editVersion++;
   unsaved = true;
   if (stampNote) {
     stampNote = '';
@@ -728,9 +747,13 @@ for (const sheet of sheets) {
 $('sheet-backdrop').addEventListener('click', () => sheets.forEach(sheet => closeSheet(sheet)));
 document.addEventListener('keydown', event => {
   const open = sheets.find(sheet => sheet.open);
-  if (event.key === 'Escape' && open && !document.querySelector('dialog[open]')) {
+  if (!open || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+  if (event.key === 'Escape') {
     event.preventDefault();
     closeSheet(open);
+  }
+  if (event.key === 'Tab' && phoneLayout.matches) {
+    keepTabInside(event, open);
   }
 });
 
@@ -842,6 +865,7 @@ function clearResult() {
   $('share-status').textContent = '';
   resultUrl = '';
   resultFile = null;
+  resultVersion = -1;
 }
 
 // Frame name, local date and a number, so the file is easy to recognise in Downloads.
@@ -860,10 +884,10 @@ function holdToSave() {
 
 // What a long press offers is called differently on each phone and iOS version.
 function holdLead() {
-  if (isWeChat) return '用手指按住下面的照片不放，选「发送给朋友」就能发给家人；选「保存图片」就存进相册。';
+  if (isWeChat) return '用手指按住成品照片不放，选「发送给朋友」就能发给家人；选「保存图片」就存进相册。';
   return longPressSave
-    ? '用手指按住下面的照片不放，选「保存图片」，就存进相册了。'
-    : '用手指按住下面的照片不放，选「存储到“照片”」或「存储图像」，就存进相册了。也可以点「下载到文件」。';
+    ? '用手指按住成品照片不放，选「保存图片」，就存进相册了。'
+    : '用手指按住成品照片不放，选「存储到“照片”」或「存储图像」，就存进相册了。也可以点「下载到文件」。';
 }
 
 function showResult(opener) {
@@ -913,11 +937,10 @@ function showResultHelp(hold, shareFirst) {
   $('result-help-text').textContent = text;
 }
 
-// Saved: say so in the window and keep saying it on the page after it closes.
-// Not sure (iPhone downloads ask once more, and the page never hears the answer):
-// the window says what to tap, and the page claims nothing afterwards.
+// Downloading can be canceled or blocked without a result for the page. Keep
+// the edit protected until a share returns successfully.
 function markSaved(message, title = '✓ 照片已保存', sure = true) {
-  unsaved = false;
+  if (sure) unsaved = false;
   savedNote = sure;
   madeNotSaved = false;
   $('result-title').textContent = title;
@@ -951,6 +974,8 @@ async function exportPhoto(opener) {
   $('save-status').textContent = '';
   updateSave();
   const version = importVersion;
+  const edit = editVersion;
+  const current = () => version === importVersion && edit === editVersion;
   const photo = image;
   const frame = selected;
   const settings = look(frame);
@@ -958,16 +983,18 @@ async function exportPhoto(opener) {
   try {
     // Painting the full-size photo blocks the page, so show "正在制作…" first.
     await nextPaint();
-    if (version !== importVersion) return;
+    if (!current()) return;
     paint(canvas, photo, frame, settings, layout(photo, frame, settings, exportEdge, exportPixels));
     const blob = await encode(canvas);
-    if (version !== importVersion) return;
-    clearResult();
-    resultUrl = URL.createObjectURL(blob);
+    if (!current()) return;
     // WeChat's long-press menu cannot save a blob: picture, so give it the image data itself.
     if (sharePending) shareBroken = true;
-    $('result-image').src = holdToSave() ? await dataUrl(blob) : resultUrl;
-    if (version !== importVersion) return;
+    const inlineImage = holdToSave() ? await dataUrl(blob) : '';
+    if (!current()) return;
+    clearResult();
+    resultUrl = URL.createObjectURL(blob);
+    resultVersion = edit;
+    $('result-image').src = inlineImage || resultUrl;
     download.href = resultUrl;
     const filename = exportName(frame);
     download.download = filename;
@@ -976,7 +1003,7 @@ async function exportPhoto(opener) {
     track('photo_exported');
     if (opener === barMain && savesDirectly()) download.click();
   } catch {
-    if (version === importVersion) $('save-status').textContent = '这次没做好。可以再点一次保存试试，或换一张较小的照片。';
+    if (current()) $('save-status').textContent = '这次没做好。可以再点一次保存试试，或换一张较小的照片。';
   } finally {
     canvas.width = 1;
     canvas.height = 1;
@@ -991,8 +1018,8 @@ download.addEventListener('click', () => {
   // computers too), may be told to block downloads, and never tells the page what
   // happened. So the window says what to tap if asked, and the page claims nothing.
   if (isApple) markSaved('点了「下载」，照片就存进「文件」App 的「下载项」。', '请在弹出的窗口里点「下载」', false);
-  else markSaved(isAndroid ? '会存进手机的「下载」，相册里一般也能看到。如果浏览器问要不要下载，请点「下载」。'
-    : '会存进这台设备的「下载」文件夹。如果浏览器问存到哪里，点「保存」。', '照片开始下载了', false);
+  else markSaved(isAndroid ? '如果浏览器问要不要下载，请点「下载」。然后到手机的「下载」里查看。'
+    : '如果浏览器问存到哪里，点「保存」。否则可以在浏览器的「下载」中查看。', '请查看下载', false);
   $('download-text').textContent = '再存一次';
   track('photo_download_clicked');
 });
@@ -1034,7 +1061,7 @@ share.addEventListener('click', async () => {
   try {
     await navigator.share({files: [file]});
     sharePending = false;
-    if (file !== resultFile) return;
+    if (file !== resultFile || resultVersion !== editVersion) return;
     message.textContent = '';
     if (isApple) markSaved('如果选了「存储图像」，照片就在相册里了。', '✓ 好了');
     else {
@@ -1045,7 +1072,7 @@ share.addEventListener('click', async () => {
     track('photo_share_completed');
   } catch (error) {
     sharePending = false;
-    if (file !== resultFile || (error && error.name === 'AbortError')) return;
+    if (file !== resultFile || resultVersion !== editVersion || (error && error.name === 'AbortError')) return;
     if (isApple) {
       void shareStuck();
       return;
@@ -1099,8 +1126,8 @@ function drawFramePreview(zoom) {
   canvas.style.height = '';
   if (zoom && long && wide) canvas.style.height = `${Math.min(window.innerHeight * .5, view.height / pixelRatio())}px`;
   if (zoom && !long) canvas.style.width = `${Math.round(viewport.clientWidth * 2)}px`;
-  viewport.scrollTo(0, 0);
-  if (zoom && !long) viewport.scrollTo((viewport.scrollWidth - viewport.clientWidth) / 2, (viewport.scrollHeight - viewport.clientHeight) / 2);
+  viewport.scrollLeft = zoom && !long ? (viewport.scrollWidth - viewport.clientWidth) / 2 : 0;
+  viewport.scrollTop = zoom && !long ? (viewport.scrollHeight - viewport.clientHeight) / 2 : 0;
   const toggle = $('zoom-toggle');
   toggle.setAttribute('aria-pressed', String(zoom));
   toggle.textContent = zoom ? '看整张' : long ? '放大看清两端' : '放大看清楚';
@@ -1130,7 +1157,10 @@ for (const [id, direction] of [['zoom-prev', -1], ['zoom-next', 1]]) {
     const viewport = $('zoom-view');
     const tall = viewport.classList.contains('tall');
     const step = (tall ? viewport.clientHeight : viewport.clientWidth) * .8 * direction;
-    viewport.scrollBy({left: tall ? 0 : step, top: tall ? step : 0, behavior: 'smooth'});
+    if (viewport.scrollBy && !calmMotion.matches) {
+      viewport.scrollBy({left: tall ? 0 : step, top: tall ? step : 0, behavior: 'smooth'});
+    } else if (tall) viewport.scrollTop += step;
+    else viewport.scrollLeft += step;
   });
 }
 
@@ -1242,16 +1272,18 @@ function fitFrameHead() {
 $('date-on').addEventListener('change', event => {
   stamp.on = event.target.checked;
   // Turned on for a photo without a taken date: the person chose today, and is told so.
-  if (stamp.on && !stampHasDate()) stamp.useToday = true;
+  if (stamp.on) {
+    if (!stampHasDate()) stamp.typed = null;
+    if (stamp.typed === null && !stamp.taken) stamp.fallback = localDay();
+  }
   markEdited();
   syncCaption();
   syncOptions();
   requestPreview();
   refreshGalleryPreviews();
-  const {year, month, day} = stamp.taken || todayParts;
   stampNote = !stamp.on ? '日期去掉了'
-    : stamp.typed !== null ? (stampText() ? `印上了：${stampText()}` : '日期是空的，在「改字」里写上')
-    : stamp.taken ? `印上了拍照那天：${year}年${month}月${day}日` : '照片里没有拍照日期，印的是今天';
+    : stamp.typed !== null ? `印上了：${stampText()}`
+    : stamp.taken ? `印上了拍照那天：${stamp.taken.year}年${stamp.taken.month}月${stamp.taken.day}日` : '照片里没有拍照日期，印的是今天';
   showStatus(stampNote);
   track('date_toggled');
 });

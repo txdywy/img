@@ -16,6 +16,7 @@
 
 var CACHE = 'shiguang';
 var PAGE = new URL('./', self.registration.scope).href;
+var pendingSave = Promise.resolve();
 
 function assetsIn(html) {
   var found = {}, pattern = /(?:href|src)="(\.\/assets\/[^"]+)"/g, match;
@@ -23,28 +24,44 @@ function assetsIn(html) {
   return found;
 }
 
-// Saves every file the page names, and only once all of them are saved replaces
-// the saved page and drops the files it no longer names. If the connection drops
-// halfway, the previous saved copy stays whole and still opens offline.
 function keep(response) {
+  // Navigations can overlap. Finish saving one page before replacing its cache
+  // with another, so one cleanup cannot delete another page's dependencies.
+  pendingSave = pendingSave.catch(function () {}).then(function () { return savePage(response); });
+  return pendingSave;
+}
+
+function savePage(response) {
   return response.clone().text().then(function (html) {
-    var wanted = assetsIn(html);
+    var wanted = {};
     return caches.open(CACHE).then(function (cache) {
-      return cache.keys().then(function (keys) {
-        var have = {};
-        keys.forEach(function (request) { have[request.url] = true; });
-        return Promise.all(Object.keys(wanted).filter(function (url) { return !have[url]; }).map(function (url) {
+      function saveAsset(url) {
+        if (wanted[url]) return Promise.resolve();
+        wanted[url] = true;
+        return cache.match(url).then(function (saved) {
+          if (saved) return saved;
           return fetch(url).then(function (file) {
             if (!file.ok) throw new Error('Not saved: ' + url);
-            return cache.put(url, file);
+            return cache.put(url, file.clone()).then(function () { return file; });
           });
-        })).then(function () {
-          return cache.put(PAGE, response);
-        }).then(function () {
-          return Promise.all(keys.filter(function (request) {
-            return request.url !== PAGE && !wanted[request.url];
-          }).map(function (request) { return cache.delete(request); }));
+        }).then(function (file) {
+          if (!/\.js(?:\?|$)/.test(url)) return;
+          return file.text().then(function (script) {
+            var imports = [], pattern = /\b(?:from\s+|import\s*(?:\(\s*)?)['"](\.\/[^'"]+\.js\?v=\d+)['"]/g, match;
+            while ((match = pattern.exec(script))) imports.push(saveAsset(new URL(match[1], url).href));
+            return Promise.all(imports);
+          });
         });
+      }
+      // Publish the offline page only when its whole module graph is available.
+      return Promise.all(Object.keys(assetsIn(html)).map(saveAsset)).then(function () {
+        return cache.put(PAGE, response);
+      }).then(function () {
+        return cache.keys();
+      }).then(function (keys) {
+        return Promise.all(keys.filter(function (request) {
+          return request.url !== PAGE && !wanted[request.url];
+        }).map(function (request) { return cache.delete(request); }));
       });
     });
   });
@@ -59,12 +76,10 @@ self.addEventListener('install', function (event) {
 });
 
 self.addEventListener('activate', function (event) {
-  event.waitUntil(Promise.all([
-    self.registration.navigationPreload ? self.registration.navigationPreload.enable() : null,
-    caches.keys().then(function (names) {
-      return Promise.all(names.filter(function (name) { return name !== CACHE; }).map(function (name) { return caches.delete(name); }));
-    }),
-  ]).then(function () { return self.clients.claim(); }));
+  var preload = self.registration.navigationPreload;
+  event.waitUntil(Promise.resolve(preload && preload.enable()).catch(function () {}).then(function () {
+    return self.clients.claim();
+  }));
 });
 
 function isPage(url) {
@@ -76,6 +91,9 @@ function fromNetworkFirst(event) {
     return preloaded || fetch(event.request);
   });
   return network.then(function (response) {
+    if (response.status >= 500) {
+      return caches.match(PAGE).then(function (saved) { return saved || response; });
+    }
     if (response.ok && /text\/html/.test(response.headers.get('content-type') || '')) {
       event.waitUntil(keep(response.clone()).catch(function () {}));
     }
@@ -89,7 +107,7 @@ function fromSavedFirst(event, versioned) {
   return caches.open(CACHE).then(function (cache) {
     function fresh() {
       return fetch(event.request).then(function (response) {
-        if (response.ok) cache.put(event.request, response.clone());
+        if (response.ok) event.waitUntil(cache.put(event.request, response.clone()).catch(function () {}));
         return response;
       });
     }

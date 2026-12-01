@@ -356,6 +356,17 @@ async function phoneFlow(setup, photos) {
   }
   await settle(page);
 
+  // Keep keyboard navigation in the phone sheet until it closes.
+  await page.locator('#adjust summary').click();
+  const doneButton = page.locator('#adjust [data-close-sheet]');
+  await doneButton.focus();
+  await page.keyboard.press('Tab');
+  if (!(await page.evaluate(() => document.activeElement === document.querySelector('#adjust summary')))) {
+    errors.push(`${at}: Tab leaves the adjustment sheet behind the backdrop`);
+  }
+  await doneButton.click();
+  await settle(page);
+
   // 3. Saving: Android phones download at once. A browser can ask first or block the
   // download without telling the page, so the window says what to tap if asked and
   // the page never claims the photo is saved.
@@ -371,7 +382,7 @@ async function phoneFlow(setup, photos) {
   const lead = await page.locator('#result-lead').innerText();
   if (!lead.includes('下载') || !lead.includes('如果浏览器问')) errors.push(`${at}: the result window does not say where the photo goes and what to tap if asked (${lead})`);
   const title = await page.locator('#result-title').innerText();
-  if (!title.includes('开始下载') || title.includes('已保存')) errors.push(`${at}: after the download started, the window title says ${title}`);
+  if (!title.includes('查看下载') || title.includes('已保存')) errors.push(`${at}: after the download started, the window title says ${title}`);
   // Saved: 返回挑相框 is the main button and in sight without scrolling; 再存一次 is the quiet one.
   const saved = await page.evaluate(() => {
     const close = document.querySelector('#result-close');
@@ -482,7 +493,7 @@ async function wideFlow(setup, photos) {
   // the page claims nothing.
   const ipad = await page.evaluate(() => /iPhone|iPad|iPod/.test(navigator.userAgent)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
-  if ((ipad ? !title.includes('点「下载」') : !title.includes('开始下载')) || title.includes('已保存')) {
+  if ((ipad ? !title.includes('点「下载」') : !title.includes('查看下载')) || title.includes('已保存')) {
     errors.push(`${at}: after the download started, the window title says ${title}`);
   }
   await page.locator('#result-close').click();
@@ -522,7 +533,7 @@ async function largeTextFlow(setup, photos) {
   await shoot(page, setup, '1-picked');
   await page.locator('#bar-main').click();
   await page.locator('#result-dialog').waitFor({state: 'visible'});
-  await page.evaluate(() => document.querySelector('#result-dialog .dialog-inner').scrollTo(0, 0));
+  await page.waitForFunction(() => document.querySelector('#result-image').naturalWidth > 0);
   const result = await page.evaluate(() => {
     const title = document.querySelector('#result-title').getBoundingClientRect();
     const broken = [...document.querySelectorAll('#result-dialog .result-actions .button')].filter(el => el.offsetParent)
@@ -532,9 +543,13 @@ async function largeTextFlow(setup, photos) {
         range.selectNodeContents(text);
         return new Set([...range.getClientRects()].map(r => Math.round(r.top))).size > 1 || el.scrollWidth > el.clientWidth + 1;
       }).map(el => el.textContent.trim());
-    return {titleSeen: title.height > 0 && title.top >= 0 && title.bottom <= window.innerHeight, broken};
+    const image = document.querySelector('#result-image').getBoundingClientRect();
+    const foot = document.querySelector('#result-dialog .result-foot').getBoundingClientRect();
+    return {titleSeen: title.height > 0 && title.top >= 0 && title.bottom <= window.innerHeight,
+      imageSeen: image.height > 0 && image.top < foot.top - 1, broken};
   });
   if (!result.titleSeen) errors.push(`${at}: the save window's title is out of sight`);
+  if (!result.imageSeen) errors.push(`${at}: the footer hides the whole result photo`);
   if (result.broken.length) errors.push(`${at}: save window buttons break their words: ${result.broken.join(', ')}`);
   for (const id of ['#result-download', '#result-close']) {
     const box = await page.locator(id).boundingBox();
@@ -665,7 +680,7 @@ async function weChatFlow(photos) {
   if (!close || close.y + close.height > setup.viewport.height + 1) errors.push(`${at}: 返回 needs scrolling in the result window`);
   // The long-press tip sits above the picture it points at.
   const order = await page.evaluate(() => document.querySelector('#result-lead').getBoundingClientRect().top < document.querySelector('#result-image').getBoundingClientRect().top);
-  if (!order || !lead.includes('下面')) errors.push(`${at}: the tip and the picture are in the wrong order`);
+  if (!order || !lead.includes('按住成品照片')) errors.push(`${at}: the tip does not point to the result photo`);
   const accept = await page.locator('#file').getAttribute('accept');
   if (accept !== 'image/*') errors.push(`${at}: WeChat photo picker asks for ${accept}`);
   await shoot(page, setup, '1-result');
@@ -701,7 +716,8 @@ try {
     }
   }
   for (const setup of [{name: '375x667-text200', viewport: {width: 375, height: 667}, font: 32},
-    {name: '320x568-text200', viewport: {width: 320, height: 568}, font: 32}]) {
+    {name: '320x568-text200', viewport: {width: 320, height: 568}, font: 32},
+    {name: '390x667-text200', viewport: {width: 390, height: 667}, font: 32}]) {
     try {
       await largeTextFlow(setup, photos);
     } catch (error) {
