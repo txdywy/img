@@ -106,9 +106,21 @@ async function round(page, at, mode, n) {
     if (!now.share) errors.push(`${where}: no 保存到相册 button`);
     else {
       await page.locator('#share').click();
-      await waitFor(page, () => document.querySelector('#result-title').textContent.includes('好了'));
-      now = await state(page);
-      if (!now.title.includes('好了')) errors.push(`${where}: after sharing the window says ${now.title} ${now.problem}`);
+      if (!await waitFor(page, () => document.querySelector('#result-title').textContent.includes('已交给系统'))) {
+        now = await state(page);
+        errors.push(`${where}: after sharing the window says ${now.title} ${now.problem}`);
+      }
+      const confirm = page.locator('#result-confirm');
+      const protectedEdit = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true})));
+      if (!(await confirm.isVisible()) || !(await protectedEdit())) {
+        errors.push(`${where}: share handoff did not preserve the unsaved draft or confirm control`);
+      } else {
+        await confirm.click();
+        now = await state(page);
+        if (!now.title.includes('照片已保存') || await protectedEdit()) {
+          errors.push(`${where}: explicit confirmation did not clear the unsaved protection`);
+        }
+      }
     }
   } else if (n === 1) {
     // The share sheet opens; the person picks 存储图像; the page hears nothing back.

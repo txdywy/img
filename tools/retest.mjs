@@ -229,6 +229,48 @@ async function toggle(page, want) {
   await context.close();
 }
 
+// A share receipt does not mean the photo has been saved by the receiving app.
+{
+  const {context, page} = await newPage(() => {
+    navigator.canShare = () => true;
+    navigator.share = () => Promise.resolve();
+  });
+  await page.setInputFiles('#file', await photo(page, '#c8784c'));
+  await ready(page);
+  await page.locator('#bar-main').click();
+  await page.locator('#share').click();
+  const guarded = () => page.evaluate(() => {
+    const exit = new Event('beforeunload', {cancelable: true});
+    window.dispatchEvent(exit);
+    return exit.defaultPrevented;
+  });
+  await waitFor(page, () => document.querySelector('#result-title').textContent === '已交给系统');
+  if (!(await guarded())) failed.push('3: handing a photo to the system disabled unsaved protection');
+  await page.locator('#result-confirm').click();
+  if (await guarded()) failed.push('3: explicit save confirmation did not clear unsaved protection');
+  if (!(await text(page, '#result-title')).includes('照片已保存')) failed.push('3: missing explicit saved confirmation');
+  await context.close();
+}
+
+// An oversized photo is refused before creating a URL or invoking native decode.
+{
+  const {context, page} = await newPage(() => {
+    window.createdPhotoURLs = 0;
+    const makeURL = URL.createObjectURL;
+    URL.createObjectURL = function (file) {
+      window.createdPhotoURLs++;
+      return makeURL.call(URL, file);
+    };
+  });
+  const chunk = Buffer.from('89504e470d0a1a0a0000000d4948445200002328000023280802000000000000000000000049454e4400000000', 'hex');
+  await page.setInputFiles('#file', {name: 'header-only.png', mimeType: 'image/png', buffer: chunk});
+  const refused = await waitFor(page, () => document.querySelector('#status').textContent.includes('太大'));
+  if (!refused || await page.evaluate(() => window.createdPhotoURLs !== 0)) {
+    failed.push('4: oversized PNG header reached native image decoding');
+  }
+  await context.close();
+}
+
 // 3. iPhone download: Safari asks once more and never tells the page the answer.
 {
   const {context, page} = await newPage();
