@@ -229,22 +229,7 @@ async function travel() {
   await settle(page);
   await page.locator('#frames button[data-frame="trip"]').click();
   await settle(page);
-  // A photo without a taken date never gets today by itself, not even on 出游纪念.
-  if (await page.locator('#date-on').isChecked()) errors.push(`${at}: 出游纪念 printed a date on a photo without one`);
-  const label = await page.locator('#preview').getAttribute('aria-label');
-  if (!label.includes('出游纪念')) errors.push(`${at}: 出游纪念 was not chosen (${label})`);
-  // One tap prints today and says so; it then follows every frame.
-  await page.locator('#date-switch').click();
-  await settle(page);
-  if (!(await page.locator('#date-on').isChecked())) errors.push(`${at}: the switch did not turn on on 出游纪念`);
-  const hint = await page.locator('#bar-hint').textContent();
-  if (!hint.includes('今天')) errors.push(`${at}: a photo without a date did not say today is used (${JSON.stringify(hint)})`);
-
-  // The saved picture carries the date: make it on 全家福 and compare its bottom border
-  // with and without (the frame keeps its size, so the same pixels are compared).
-  await page.locator('#frames button[data-frame="family"]').click();
-  await settle(page);
-  const bottomOfResult = async () => {
+  const readResult = async () => {
     // Wait for this picture, not the one made before it.
     const before = await page.locator('#result-image').getAttribute('src');
     await page.locator('#bar-main').click();
@@ -267,7 +252,7 @@ async function travel() {
         const data = ctx.getImageData(canvas.width * .2, canvas.height - border * .85, canvas.width * .6, border * .7).data;
         let dark = 0;
         for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] < 400) dark++;
-        resolve(dark);
+        resolve({dark, size: `${canvas.width}x${canvas.height}`});
       };
       if (img.complete && img.naturalWidth) done();
       else img.onload = done;
@@ -278,12 +263,40 @@ async function travel() {
     await settle(page);
     return value;
   };
+  // A photo without a taken date never gets today by itself, not even on 出游纪念.
+  if (await page.locator('#date-on').isChecked()) errors.push(`${at}: 出游纪念 printed a date on a photo without one`);
+  const label = await page.locator('#preview').getAttribute('aria-label');
+  if (!label.includes('出游纪念')) errors.push(`${at}: 出游纪念 was not chosen (${label})`);
+  const tripExportOff = await readResult();
+  // One tap prints today and says so; it then follows every frame.
+  await inSight(page, page.locator('#date-switch'));
+  const tripBefore = await snapshot(page);
+  // Activate in place; this case compares layout, not locator auto-scroll on the sticky dock.
+  await page.locator('#date-switch').evaluate(label => label.click());
+  await settle(page);
+  if (!(await page.locator('#date-on').isChecked())) errors.push(`${at}: the switch did not turn on on 出游纪念`);
+  const tripAfter = await snapshot(page);
+  for (const part of ['stage', 'filters', 'frames', 'size']) {
+    if (tripAfter[part] !== tripBefore[part]) errors.push(`${at}: turning the date on changed ${part}`);
+  }
+  const hint = await page.locator('#bar-hint').textContent();
+  if (!hint.includes('今天')) errors.push(`${at}: a photo without a date did not say today is used (${JSON.stringify(hint)})`);
+
+  const tripExportOn = await readResult();
+  if (tripExportOff.size !== tripExportOn.size) {
+    errors.push(`${at}: 出游纪念 exported a different JPG size with the date (${tripExportOff.size} vs ${tripExportOn.size})`);
+  }
+
+  // The saved picture carries the date: make it on 全家福 and compare its bottom border
+  // with and without (the frame keeps its size, so the same pixels are compared).
+  await page.locator('#frames button[data-frame="family"]').click();
+  await settle(page);
   if (await page.locator('#bar-main').isVisible()) {
-    const withDate = await bottomOfResult();
+    const withDate = await readResult();
     await page.locator('#date-switch').click();
     await settle(page);
-    const without = await bottomOfResult();
-    if (!(withDate > without)) errors.push(`${at}: the saved picture has no date in its bottom border (${withDate} vs ${without})`);
+    const without = await readResult();
+    if (!(withDate.dark > without.dark)) errors.push(`${at}: the saved picture has no date in its bottom border (${withDate.dark} vs ${without.dark})`);
   }
   await page.close();
 }

@@ -208,13 +208,10 @@ async function phoneFlow(setup, photos) {
     errors.push(`${at}: no whole frame card in view after choosing a photo ${JSON.stringify(info)}`);
   }
   if (tiny) {
-    // Very zoomed pages: once the list is scrolled up to the preview (or the top), a whole card fits.
-    await page.evaluate(pinned => {
-      const grid = document.querySelector('#frames').getBoundingClientRect();
-      window.scrollBy(0, grid.top - (pinned ? document.querySelector('#dock').getBoundingClientRect().bottom : 0));
-    }, pinned);
+    // Check actual auto-scroll, without scrolling the gallery into view in the test itself.
     await settle(page);
-    if (!(await page.evaluate(cardsInView)).length) errors.push(`${at}: no whole frame card fits between preview and bar`);
+    seen = await page.evaluate(cardsInView);
+    if (!seen.length) errors.push(`${at}: no whole frame card shown after selecting the first photo`);
     await page.evaluate(() => window.scrollTo(0, 0));
   }
   notes.push(`${at}: stage ${await page.evaluate(() => document.querySelector('#stage').offsetHeight)}px, ${seen.length} cards in view`);
@@ -639,9 +636,9 @@ async function iPhoneFlow(setup, photos) {
 async function oldBrowserFlow() {
   const at = 'old-browser';
   const page = await browser.newPage({viewport: {width: 360, height: 640}});
-  await page.route(/app\.js/, route => route.fulfill({contentType: 'text/javascript', body: 'const a = b?.c ?? 1_000; export {};'}));
+  await page.route(/\/assets\/app(?:\.[0-9a-f]{12})?\.js(?:\?|$)/, route => route.fulfill({contentType: 'text/javascript', body: 'const a = b?.c ?? 1_000; export {};'}));
   // Stand in for a browser that cannot parse it: make the module fail outright.
-  await page.route(/frames\.js/, route => route.fulfill({status: 404}));
+  await page.route(/\/assets\/frames(?:\.[0-9a-f]{12})?\.js(?:\?|$)/, route => route.fulfill({status: 404}));
   await page.goto(server.url);
   const shown = await waitFor(page, () => {
     const note = document.querySelector('#old-browser');

@@ -19,6 +19,8 @@ jobs:
           node-version: 22
       - name: Asset versions and script syntax
         run: node tools/check-assets.mjs
+      - name: Bounded photo metadata and offline cache regressions
+        run: node --test tools/photo-metadata.mjs tools/sw.test.mjs
       - name: Install Playwright and the syntax checker
         run: |
           npm install --no-save --no-package-lock playwright@1.49.1 acorn@8.14.0
@@ -29,6 +31,8 @@ jobs:
         run: node tools/smoke.mjs
         env:
           SHOT_DIR: screenshots
+      - name: Offline revisit and checked asset refresh
+        run: node tools/offline.mjs
       - name: Speed on a slow cross-border link (like opening it from mainland China)
         if: always()
         # Also measures the version before this change (the PR's base, or the

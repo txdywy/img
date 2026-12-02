@@ -2,7 +2,7 @@ import {frames, categories, byId} from './frames.js?v=22';
 import {fixedLayout, layout, layoutInBox, paint, photoRatio, placement} from './render.js?v=22';
 import {setupAnalytics, track} from './analytics.js?v=22';
 import {closeDialog, keepTabInside, openDialog, pushLayer, releaseLayer} from './dialog.js?v=22';
-import {photoDate} from './photo-date.js?v=22';
+import {inspectPhoto} from './photo-date.js?v=22';
 
 const $ = id => document.getElementById(id);
 const stage = $('stage');
@@ -16,6 +16,18 @@ const status = $('status');
 const resultDialog = $('result-dialog');
 const download = $('result-download');
 const share = $('share');
+// Older cached HTML may still be open during the first content-fingerprinted release.
+const confirmSave = $('result-confirm') || (() => {
+  const button = document.createElement('button');
+  button.id = 'result-confirm';
+  button.className = 'help-button';
+  button.type = 'button';
+  button.textContent = '我已确认保存';
+  button.hidden = true;
+  const foot = resultDialog.querySelector('.result-foot');
+  foot.insertBefore(button, foot.querySelector('.result-actions'));
+  return button;
+})();
 const viewFrame = $('view-frame');
 const dockView = $('dock-view');
 const barMain = $('bar-main');
@@ -26,9 +38,10 @@ const tileHeight = 116;
 const listSize = 6;
 const previewEdge = 1200;
 const maxImportSize = 50 * 1024 * 1024;
-// A small file can still hold an enormous picture; decoding it could run a phone
-// out of memory. 250 million pixels leaves room for 200-megapixel camera photos.
-const maxImportPixels = 250000000;
+// Decoded pixels take about four bytes each. Keep common 48 MP phone photos,
+// but reject much larger known dimensions before they reach Image decoding.
+const phoneImportPixels = 50000000;
+const desktopImportPixels = 80000000;
 const exportEdge = 4096;
 const exportPixels = 16000000;
 const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent)
@@ -102,7 +115,7 @@ const captions = {
 // photo itself), else today, but only once someone chose today for this photo (fallback):
 // a photo without a taken date never gets today printed on it by itself.
 // The sample photo shows today, as before.
-const stamp = {on: null, taken: null, typed: null, fallback: localDay()};
+const stamp = {on: null, taken: null, typed: null, fallback: localDay(), status: 'absent'};
 const stampWanted = frame => stamp.on === null ? frame.caption === 'travel' : stamp.on;
 const stampHasDate = () => stamp.typed !== null ? Boolean(stamp.typed.trim()) : Boolean(stamp.taken || stamp.fallback);
 const stampOn = frame => stampWanted(frame) && stampHasDate();
@@ -462,15 +475,21 @@ function loadImage(src) {
   });
 }
 
+function validatePhotoSize(width, height) {
+  const maxPixels = isApple || isAndroid || coarsePointer.matches || phoneLayout.matches ? phoneImportPixels : desktopImportPixels;
+  if (width && height && width * height > maxPixels) {
+    const error = new Error('Too many pixels');
+    error.name = 'TooManyPixels';
+    throw error;
+  }
+}
+
 async function readPhoto(file) {
   const url = URL.createObjectURL(file);
   try {
     const photo = await loadImage(url);
-    if (photo.naturalWidth * photo.naturalHeight > maxImportPixels) {
-      const error = new Error('Too many pixels');
-      error.name = 'TooManyPixels';
-      throw error;
-    }
+    // Catch formats whose primary image dimensions are not available in the header.
+    validatePhotoSize(photo.naturalWidth, photo.naturalHeight);
     const scale = Math.min(1, exportEdge / Math.max(photo.naturalWidth, photo.naturalHeight),
       Math.sqrt(exportPixels / (photo.naturalWidth * photo.naturalHeight)));
     const width = Math.max(1, Math.round(photo.naturalWidth * scale));
@@ -523,7 +542,10 @@ async function importPhoto(file) {
   showStatus('正在打开照片…');
   updateSave();
   try {
-    const [photo, taken] = await Promise.all([readPhoto(file), photoDate(file)]);
+    const metadata = await inspectPhoto(file);
+    if (version !== importVersion) return;
+    validatePhotoSize(metadata.width, metadata.height);
+    const photo = await readPhoto(file);
     if (version !== importVersion) {
       release(photo);
       return;
@@ -533,12 +555,14 @@ async function importPhoto(file) {
     editVersion++;
     closeDialog(resultDialog);
     clearResult();
-    stamp.taken = taken;
+    stamp.taken = metadata.date;
+    stamp.status = metadata.dateStatus;
     stamp.typed = null;
     stamp.fallback = null;
     // The date was wanted, but this photo does not say when it was taken: say so once,
     // instead of printing today on it.
-    stampNote = !taken && stampWanted(selected) ? '这张没有拍照日期，先不印' : '';
+    stampNote = !stamp.taken && stampWanted(selected)
+      ? (stamp.status === 'unreadable' ? '这张没读到拍照日期，先不印' : '这张没有拍照日期，先不印') : '';
     isUserPhoto = true;
     unsaved = true;
     savedNote = false;
@@ -556,7 +580,7 @@ async function importPhoto(file) {
     // 改字 shows the new photo's date, not one written for the last photo.
     syncCaption();
     syncStamp();
-    if (first) showFrames();
+    if (first) showFrames(true);
     track('photo_selected');
   } catch (error) {
     if (version !== importVersion) return;
@@ -582,10 +606,15 @@ async function importPhoto(file) {
 
 // After the first photo on a phone, move the page title out of the way so the
 // frames sit right under the preview. Nothing moves if the page is already further down.
-function showFrames() {
-  if (!pinnedPhone.matches) return;
+function showFrames(firstImport = false) {
+  if (!phoneLayout.matches) return;
   const top = $('editor').getBoundingClientRect().top;
-  if (top > 0) glideBy(top);
+  if (pinnedPhone.matches) {
+    if (top > 0) glideBy(top);
+  } else if (firstImport) {
+    // Nothing is pinned at high zoom: reveal the actual choices, not just the preview.
+    requestAnimationFrame(() => revealCard(grid.firstElementChild));
+  }
 }
 
 // Android phones, and WeChat or QQ there, open the photo album only for a plain
@@ -863,6 +892,7 @@ function clearResult() {
   $('result-image').removeAttribute('src');
   download.removeAttribute('href');
   $('share-status').textContent = '';
+  confirmSave.hidden = true;
   resultUrl = '';
   resultFile = null;
   resultVersion = -1;
@@ -901,6 +931,7 @@ function showResult(opener) {
   // WeChat and the like cannot download, and the page cannot tell when a download
   // fails there, so they get one way only: the long press.
   download.hidden = longPressSave;
+  confirmSave.hidden = !hold;
   $('result-close').className = 'button secondary';
   share.className = `button ${shareFirst ? 'primary' : 'secondary'}`;
   download.className = `button ${shareFirst || hold ? 'secondary' : 'primary'}`;
@@ -937,12 +968,13 @@ function showResultHelp(hold, shareFirst) {
   $('result-help-text').textContent = text;
 }
 
-// Downloading can be canceled or blocked without a result for the page. Keep
-// the edit protected until a share returns successfully.
-function markSaved(message, title = '✓ 照片已保存', sure = true) {
-  if (sure) unsaved = false;
-  savedNote = sure;
+// Downloads, sharing and long press cannot confirm persistence. Keep the edit
+// protected until the user says the current output is saved.
+function showSaveProgress(message, title, confirmed = false) {
+  if (confirmed) unsaved = false;
+  savedNote = confirmed;
   madeNotSaved = false;
+  confirmSave.hidden = confirmed;
   $('result-title').textContent = title;
   $('result-close').textContent = '返回挑相框';
   // Done: going back is the next step now; saving again stays possible but quieter.
@@ -951,12 +983,17 @@ function markSaved(message, title = '✓ 照片已保存', sure = true) {
   share.className = 'button secondary';
   const lead = $('result-lead');
   lead.textContent = message;
-  lead.classList.add('saved');
+  lead.classList.toggle('saved', confirmed);
   updateSave();
 }
 
 // Closing the window before saving leaves a note on the page that the photo is not saved yet.
 resultDialog.addEventListener('close', updateSave);
+confirmSave.addEventListener('click', () => {
+  if (!resultUrl || resultVersion !== editVersion) return;
+  showSaveProgress('已确认这张成品保存好了。', '✓ 照片已保存', true);
+  $('result-close').focus();
+});
 
 save.addEventListener('click', () => {
   if (!save.disabled) void exportPhoto(save);
@@ -1014,14 +1051,15 @@ async function exportPhoto(opener) {
 
 download.addEventListener('click', () => {
   $('share-status').textContent = '';
+  track('photo_download_clicked');
+  if (savedNote) return;
   // A browser may ask first (iPhone Safari always does, many Android browsers and some
   // computers too), may be told to block downloads, and never tells the page what
   // happened. So the window says what to tap if asked, and the page claims nothing.
-  if (isApple) markSaved('点了「下载」，照片就存进「文件」App 的「下载项」。', '请在弹出的窗口里点「下载」', false);
-  else markSaved(isAndroid ? '如果浏览器问要不要下载，请点「下载」。然后到手机的「下载」里查看。'
-    : '如果浏览器问存到哪里，点「保存」。否则可以在浏览器的「下载」中查看。', '请查看下载', false);
+  if (isApple) showSaveProgress('点了「下载」，照片就存进「文件」App 的「下载项」。', '请在弹出的窗口里点「下载」');
+  else showSaveProgress(isAndroid ? '如果浏览器问要不要下载，请点「下载」。然后到手机的「下载」里查看。'
+    : '如果浏览器问存到哪里，点「保存」。否则可以在浏览器的「下载」中查看。', '请查看下载');
   $('download-text').textContent = '再存一次';
-  track('photo_download_clicked');
 });
 
 // The share sheet stopped working (see sharePending): switch this window to a
@@ -1034,7 +1072,8 @@ async function shareStuck() {
   const file = resultFile;
   $('share-status').textContent = '';
   $('result-title').textContent = '换个方法：按住照片保存';
-  $('result-lead').textContent = `${sharePending ? '刚才如果选了「存储图像」，那张已经存进相册了。' : ''}${holdLead()}`;
+  $('result-lead').textContent = `${sharePending ? '刚才如果选了「存储图像」，请先到相册检查是否保存。' : ''}${holdLead()}`;
+  confirmSave.hidden = false;
   $('result-lead').classList.remove('saved');
   download.className = 'button primary';
   $('download-text').textContent = '下载到文件';
@@ -1063,12 +1102,9 @@ share.addEventListener('click', async () => {
     sharePending = false;
     if (file !== resultFile || resultVersion !== editVersion) return;
     message.textContent = '';
-    if (isApple) markSaved('如果选了「存储图像」，照片就在相册里了。', '✓ 好了');
-    else {
-      unsaved = false;
-      madeNotSaved = false;
-      updateSave();
-    }
+    if (!savedNote) showSaveProgress(isApple
+      ? '系统已接收照片。网页无法确认是否存进相册，请检查后再确认。'
+      : '系统已接收照片。网页无法确认是否保存，请检查后再确认。', '已交给系统');
     track('photo_share_completed');
   } catch (error) {
     sharePending = false;
@@ -1283,7 +1319,8 @@ $('date-on').addEventListener('change', event => {
   refreshGalleryPreviews();
   stampNote = !stamp.on ? '日期去掉了'
     : stamp.typed !== null ? `印上了：${stampText()}`
-    : stamp.taken ? `印上了拍照那天：${stamp.taken.year}年${stamp.taken.month}月${stamp.taken.day}日` : '照片里没有拍照日期，印的是今天';
+    : stamp.taken ? `印上了拍照那天：${stamp.taken.year}年${stamp.taken.month}月${stamp.taken.day}日`
+    : stamp.status === 'unreadable' ? '没读到拍照日期，印的是今天' : '照片里没有拍照日期，印的是今天';
   showStatus(stampNote);
   track('date_toggled');
 });

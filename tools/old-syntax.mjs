@@ -10,12 +10,13 @@ import {parse} from 'acorn';
 
 const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'assets');
 const problems = [];
-const names = readdirSync(assets).filter(name => name.endsWith('.js'));
+const names = [...readdirSync(assets).filter(name => name.endsWith('.js')), '../sw.js'];
 for (const name of names) {
   const source = readFileSync(join(assets, name), 'utf8');
   // old.js runs as a classic script so it can speak up when the modules cannot start.
-  const sourceType = name === 'old.js' ? 'script' : 'module';
-  const ecmaVersion = name === 'old.js' ? 5 : 2019;
+  const isBootFallback = /^old(?:\.[a-f0-9]+)?\.js$/.test(name);
+  const sourceType = isBootFallback || name === '../sw.js' ? 'script' : 'module';
+  const ecmaVersion = isBootFallback ? 5 : 2019;
   try {
     parse(source, {ecmaVersion, sourceType});
   } catch (error) {

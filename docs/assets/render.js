@@ -384,7 +384,9 @@ function dateStamp(ctx, width, height, m, area, frame, text, under) {
 // bottom is the bottom border's depth relative to the other three sides.
 function frameShape(frame, text) {
   let bottom = {instant: 1.9, family: 1.45}[frame.motif] || 1;
-  if (text) bottom = Math.max(bottom, 2.1);
+  // A travel caption may consist only of a date. Always reserve this border
+  // so toggling that date cannot resize the preview or the finished file.
+  if (text || frame.caption === 'travel') bottom = Math.max(bottom, 2.1);
   return {margin: frame.motif === 'plain' ? .071 : .098, bottom};
 }
 
