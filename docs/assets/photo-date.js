@@ -164,11 +164,92 @@ async function webp(file, read, result, end) {
   if (at !== end) result.unread = true;
 }
 
+// HEIF/AVIF dimensions are optional here. Trust only one unambiguous
+// spatial-extents property explicitly associated with the declared primary item.
+// Layouts we cannot identify fall back to the browser's decoded dimensions.
+function isoPrimarySize(view) {
+  function boxes(start, end, prefix = false) {
+    const result = [];
+    for (let at = start; at < end;) {
+      if (result.length >= maxRecords || at + 8 > end) return null;
+      let size = view.getUint32(at);
+      const type = byteString(view, at + 4, 4);
+      let header = 8;
+      if (size === 1) {
+        if (at + 16 > end) return null;
+        size = view.getUint32(at + 8) * 4294967296 + view.getUint32(at + 12);
+        header = 16;
+      } else if (size === 0) size = end - at;
+      if (!Number.isSafeInteger(size) || size < header || at + size > end) return prefix ? result : null;
+      result.push({type, body: at + header, end: at + size});
+      at += size;
+    }
+    return result;
+  }
+  const top = boxes(0, view.byteLength, true);
+  const one = (items, type) => {
+    const found = items && items.filter(box => box.type === type);
+    return found && found.length === 1 ? found[0] : null;
+  };
+  const ftyp = one(top, 'ftyp');
+  const meta = one(top, 'meta');
+  if (!ftyp || !meta || ftyp.body + 8 > ftyp.end || meta.body + 4 > meta.end) return null;
+  const brands = /^(avif|avis|heic|heix|hevc|hevx|heim|heis|mif1|msf1)$/;
+  let imageBrand = brands.test(byteString(view, ftyp.body, 4));
+  for (let at = ftyp.body + 8; !imageBrand && at + 4 <= ftyp.end; at += 4) {
+    imageBrand = brands.test(byteString(view, at, 4));
+  }
+  if (!imageBrand || view.getUint32(meta.body) !== 0) return null;
+  const items = boxes(meta.body + 4, meta.end);
+  const pitm = one(items, 'pitm');
+  const iprp = one(items, 'iprp');
+  if (!pitm || !iprp || pitm.body + 6 > pitm.end) return null;
+  const pv = view.getUint8(pitm.body);
+  if (pv > 1 || (pv === 1 && pitm.body + 8 > pitm.end)) return null;
+  const primary = pv ? view.getUint32(pitm.body + 4) : view.getUint16(pitm.body + 4);
+  if (!primary) return null;
+  const prop = boxes(iprp.body, iprp.end);
+  const ipco = one(prop, 'ipco');
+  const ipma = one(prop, 'ipma');
+  if (!ipco || !ipma || ipma.body + 8 > ipma.end) return null;
+  const definitions = boxes(ipco.body, ipco.end);
+  if (!definitions) return null;
+  const version = view.getUint8(ipma.body);
+  if (version > 1) return null;
+  const wide = view.getUint8(ipma.body + 3) & 1;
+  const count = view.getUint32(ipma.body + 4);
+  if (count > maxRecords) return null;
+  let at = ipma.body + 8;
+  let found;
+  for (let n = 0; n < count; n++) {
+    const idBytes = version ? 4 : 2;
+    if (at + idBytes + 1 > ipma.end) return null;
+    const id = version ? view.getUint32(at) : view.getUint16(at);
+    at += idBytes;
+    const associations = view.getUint8(at++);
+    if (at + associations * (wide ? 2 : 1) > ipma.end) return null;
+    for (let j = 0; j < associations; j++) {
+      const index = wide ? view.getUint16(at) & 0x7fff : view.getUint8(at) & 0x7f;
+      at += wide ? 2 : 1;
+      const box = definitions[index - 1];
+      if (id !== primary || !box || box.type !== 'ispe') continue;
+      if (box.body + 12 !== box.end || view.getUint32(box.body) !== 0) return null;
+      const width = view.getUint32(box.body + 4);
+      const height = view.getUint32(box.body + 8);
+      if (!width || !height || (found && (width !== found.width || height !== found.height))) return null;
+      found = {width, height};
+    }
+  }
+  return found || null;
+}
+
 // HEIC/AVIF can reference metadata via an item table rather than inline headers.
 // Preserve bounded best-effort detection without guessing which image item determines its size.
 async function isoDate(file, read, result) {
   const limit = Math.min(file.size, maxMetadata);
   const view = await read(0, limit);
+  const size = isoPrimarySize(view);
+  if (size) dimension(result, size.width, size.height);
   const data = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   let candidates = 0;
   for (let i = 0; i + 8 <= data.length && candidates < 64; i++) {

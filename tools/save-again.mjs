@@ -120,6 +120,15 @@ async function round(page, at, mode, n) {
         if (!now.title.includes('照片已保存') || await protectedEdit()) {
           errors.push(`${where}: explicit confirmation did not clear the unsaved protection`);
         }
+        await page.locator('#result-close').click();
+        await waitFor(page, () => !document.querySelector('#result-dialog').open);
+        await page.locator('#bar-main').click();
+        await page.locator('#result-dialog').waitFor({state: 'visible'});
+        now = await state(page);
+        if (!now.title.includes('照片已保存') || await protectedEdit() || await confirm.isVisible()) {
+          errors.push(`${where}: reopening the same edit lost its confirmed saved state`);
+        }
+
       }
     }
   } else if (n === 1) {
