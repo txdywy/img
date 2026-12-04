@@ -73,6 +73,7 @@ let options = {...defaults};
 let category = 'all';
 let expanded = false;
 let importVersion = 0;
+let photoReads = Promise.resolve();
 let editVersion = 0;
 let reading = false;
 let exporting = false;
@@ -545,7 +546,11 @@ async function importPhoto(file) {
     const metadata = await inspectPhoto(file);
     if (version !== importVersion) return;
     validatePhotoSize(metadata.width, metadata.height);
-    const photo = await readPhoto(file);
+    // Drag/drop and paste can replace a file while the picker is disabled.
+    // Serialize decoding so two full-size originals cannot compete for memory.
+    const job = photoReads.then(() => version === importVersion ? readPhoto(file) : null);
+    photoReads = job.catch(() => {});
+    const photo = await job;
     if (version !== importVersion) {
       release(photo);
       return;
@@ -952,6 +957,7 @@ function showResult(opener) {
   download.after(share);
   if (shareFirst) download.before(share);
   showResultHelp(hold, shareFirst);
+  if (savedNote) showSaveProgress('已确认这张成品保存好了。', '✓ 照片已保存', true);
   openDialog(resultDialog, opener);
 }
 

@@ -80,3 +80,31 @@ test('known GIF dimensions and unknown browser-decoded formats are not guessed',
     date: null, width: 0, height: 0, dateStatus: 'unreadable',
   });
 });
+
+test('HEIF/AVIF use only the primary item spatial extent; vague layouts stay unknown', async () => {
+  const box = (kind, ...parts) => {
+    const payload = Buffer.concat(parts);
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(8 + payload.length);
+    return Buffer.concat([size, Buffer.from(kind), payload]);
+  };
+  const full = Buffer.alloc(4);
+  const extent = (w, h) => {
+    const size = Buffer.alloc(8);
+    size.writeUInt32BE(w); size.writeUInt32BE(h, 4);
+    return box('ispe', full, size);
+  };
+  const make = (brand, associated) => new Blob([
+    box('ftyp', Buffer.from(brand), full),
+    box('meta', full,
+      box('pitm', full, Buffer.from([0, 2])),
+      box('iprp', box('ipco', extent(100, 75), extent(8064, 6048)),
+        box('ipma', full, Buffer.from([0, 0, 0, 2, 0, 1, 1, 1, 0, 2, 1, associated]))))
+  ]);
+  for (const brand of ['heic', 'avif']) {
+    const {width, height} = await inspectPhoto(make(brand, 2));
+    assert.deepEqual([width, height], [8064, 6048]);
+    const unknown = await inspectPhoto(make(brand, 0));
+    assert.deepEqual([unknown.width, unknown.height], [0, 0]);
+  }
+});

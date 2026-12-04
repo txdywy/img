@@ -5,7 +5,7 @@ var ASSETS = PAGE + 'assets/';
 // Isolate snapshots from the previous worker, which wrote to 'shiguang'.
 // Bump the shell cache epoch when publishing a changed worker, so its install
 // cannot compete with a still-active predecessor. Normal asset releases need no bump.
-var CACHE = 'shiguang-shell-v2:' + new URL(PAGE).pathname;
+var CACHE = 'shiguang-shell-v3:' + new URL(PAGE).pathname;
 var pendingSave = Promise.resolve();
 var nextNavigation = 0;
 var latestSaved = 0;
@@ -168,18 +168,33 @@ self.addEventListener('activate', function (event) {
 
 function networkFirst(event) {
   var navigation = ++nextNavigation;
-  var network = Promise.resolve(event.preloadResponse).catch(function () {}).then(function (preloaded) {
-    return preloaded || fetch(event.request, {cache: 'no-cache'});
-  });
+  var controller = new AbortController();
+  var deadline;
+  var softTimer;
+  var network = Promise.race([
+    Promise.resolve(event.preloadResponse).catch(function () {}).then(function (preloaded) {
+      return preloaded || fetch(event.request, {cache: 'no-cache', signal: controller.signal});
+    }).catch(function () { return null; }),
+    new Promise(function (resolve) {
+      deadline = setTimeout(function () { controller.abort(); resolve(null); }, 15000);
+    })
+  ]).finally(function () { clearTimeout(deadline); });
+  var cached = savedPage().catch(function () { return null; });
   event.waitUntil(network.then(function (response) {
     if (isHtml(response)) return queueSave(response.clone(), navigation);
   }).catch(function () {}));
-  return network.then(async function (response) {
-    if (response.status >= 500) return await savedPage() || response;
+  var networkAnswer = network.then(async function (response) {
+    if (!response || response.status >= 500) return await cached || response || Response.error();
     return response;
-  }).catch(async function () {
-    return await savedPage() || Response.error();
   });
+  var cacheAnswer = new Promise(function (resolve) {
+    softTimer = setTimeout(function () {
+      cached.then(function (response) { if (response) resolve(response); });
+    }, 2500);
+  });
+  // A hanging connection must not block a complete cached release. A late
+  // network response can still update the next navigation after verification.
+  return Promise.race([networkAnswer, cacheAnswer]).finally(function () { clearTimeout(softTimer); });
 }
 
 async function versionedAsset(request, url) {

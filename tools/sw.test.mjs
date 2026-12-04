@@ -42,7 +42,7 @@ function worker(read) {
       addEventListener: (name, handler) => handlers.set(name, handler)
     },
     caches: {open: async name => {
-      assert.equal(name, 'shiguang-shell-v2:/img/');
+      assert.equal(name, 'shiguang-shell-v3:/img/');
       return cache;
     }},
     fetch(request) {
@@ -136,4 +136,24 @@ test('a failed online navigation serves the last complete page for /img/index.ht
   await w.install();
   const response = await w.request(scope + 'index.html', 'navigate', Promise.resolve(basic('temporary', 'text/html', 503))).response;
   assert.equal(await response.text(), html(name));
+});
+
+test('a hung connection opens a warm shell, then refreshes it only after validation', async () => {
+  const a = 'const revision = 1;', b = 'const revision = 2;';
+  const oldName = script(a), nextName = script(b);
+  const slow = Promise.withResolvers();
+  let initial = true;
+  const w = worker(url => {
+    if (url === scope) return initial ? page(oldName) : slow.promise;
+    if (url === asset(oldName)) return basic(a);
+    if (url === asset(nextName)) return basic(b);
+    throw new Error('Unexpected URL: ' + url);
+  });
+  await w.install();
+  initial = false;
+  const open = w.request(scope, 'navigate');
+  assert.equal(await (await open.response).text(), html(oldName));
+  slow.resolve(page(nextName));
+  await open.done;
+  assert.equal(w.entries.get(scope).text, html(nextName));
 });
