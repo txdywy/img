@@ -12,7 +12,15 @@ const types = {
   '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg'
 };
 const server = createServer(async (request, response) => {
-  const pathname = new URL(request.url, 'http://offline.test').pathname;
+  const url = new URL(request.url, 'http://offline.test');
+  const pathname = url.pathname;
+  if (url.searchParams.has('stall-html')) {
+    response.writeHead(200, {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store'});
+    response.write('<!doctype html><html><head>');
+    const close = setTimeout(() => response.destroy(), 7000);
+    response.once('close', () => clearTimeout(close));
+    return;
+  }
   const scoped = pathname.startsWith('/img/') ? pathname.slice('/img'.length) : pathname;
   const local = resolve(docs, '.' + scoped + (scoped.endsWith('/') ? 'index.html' : ''));
   if (!local.startsWith(docs + sep)) {
@@ -52,7 +60,7 @@ try {
       await page.goto(origin + prefix);
       await waitFor(page, () => window.frameAppReady && !!navigator.serviceWorker.controller, prefix + ' worker did not activate');
       const snapshot = await page.evaluate(async prefix => {
-        const cache = await caches.open('shiguang-shell-v3:' + prefix);
+        const cache = await caches.open('shiguang-shell-v4:' + prefix);
         return (await cache.keys()).map(request => new URL(request.url).pathname).sort();
       }, prefix);
       assert.ok(snapshot.includes(prefix), prefix + ' missing the cached HTML');
@@ -60,6 +68,12 @@ try {
       assert.ok(snapshot.every(value => value.startsWith(prefix)), prefix + ' cached outside scope');
       assert.deepEqual(snapshot.filter(value => /\.[a-f0-9]{12}\.(?:js|css)$/.test(value)),
         expected.map(file => prefix + 'assets/' + file).sort(), 'incomplete module closure');
+
+      const start = performance.now();
+      const slow = await page.goto(origin + prefix + '?stall-html', {waitUntil: 'domcontentloaded', timeout: 5500});
+      assert.ok(slow && slow.ok() && slow.fromServiceWorker(), prefix + ' did not fall back for stalled HTML body');
+      await waitFor(page, () => window.frameAppReady === true, prefix + ' cached app did not start after partial response');
+      console.log(`OK: ${prefix} warm navigation with stalled HTML body opened in ${Math.round(performance.now() - start)} ms`);
 
       await context.setOffline(true);
       const response = await page.reload({waitUntil: 'domcontentloaded'});

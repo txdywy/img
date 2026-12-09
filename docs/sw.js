@@ -5,7 +5,7 @@ var ASSETS = PAGE + 'assets/';
 // Isolate snapshots from the previous worker, which wrote to 'shiguang'.
 // Bump the shell cache epoch when publishing a changed worker, so its install
 // cannot compete with a still-active predecessor. Normal asset releases need no bump.
-var CACHE = 'shiguang-shell-v3:' + new URL(PAGE).pathname;
+var CACHE = 'shiguang-shell-v4:' + new URL(PAGE).pathname;
 var pendingSave = Promise.resolve();
 var nextNavigation = 0;
 var latestSaved = 0;
@@ -171,15 +171,21 @@ function networkFirst(event) {
   var controller = new AbortController();
   var deadline;
   var softTimer;
+  var cached = savedPage().catch(function () { return null; });
   var network = Promise.race([
     Promise.resolve(event.preloadResponse).catch(function () {}).then(function (preloaded) {
       return preloaded || fetch(event.request, {cache: 'no-cache', signal: controller.signal});
+    }).then(async function (response) {
+      // fetch() resolves once headers arrive, even if the HTML connection stalls
+      // or fails afterward. Only a warm navigation can fall back, so let a cold
+      // page keep streaming, but race a warm page's complete body with its cache.
+      if (isHtml(response) && await cached) await response.clone().arrayBuffer();
+      return response;
     }).catch(function () { return null; }),
     new Promise(function (resolve) {
       deadline = setTimeout(function () { controller.abort(); resolve(null); }, 15000);
     })
   ]).finally(function () { clearTimeout(deadline); });
-  var cached = savedPage().catch(function () { return null; });
   event.waitUntil(network.then(function (response) {
     if (isHtml(response)) return queueSave(response.clone(), navigation);
   }).catch(function () {}));
