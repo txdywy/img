@@ -45,10 +45,16 @@ async function photo(page, color) {
 // never finishes the first one and refuses the rest, as iOS 15 and 16 do.
 function fakeShare(mode) {
   window.shares = 0;
+  window.rejectNextShare = '';
   let open = false;
   navigator.canShare = data => Boolean(data && data.files && data.files.length);
   navigator.share = () => {
     window.shares++;
+    if (window.rejectNextShare) {
+      const reason = window.rejectNextShare;
+      window.rejectNextShare = '';
+      return Promise.reject(new DOMException('Share dismissed by browser', reason));
+    }
     if (open) return Promise.reject(new DOMException('A share is already in progress.', 'InvalidStateError'));
     if (mode === 'stuck') {
       open = true;
@@ -105,6 +111,14 @@ async function round(page, at, mode, n) {
   } else if (mode === 'works') {
     if (!now.share) errors.push(`${where}: no 保存到相册 button`);
     else {
+      if (n === 1) {
+        await page.evaluate(() => { window.rejectNextShare = 'AbortError'; });
+        await page.locator('#share').click();
+        now = await state(page);
+        if (!now.share || now.problem || now.title.includes('已保存') || now.title.includes('已交给系统')) {
+          errors.push(`${where}: cancelling native share was treated as failure or a successful save`);
+        }
+      }
       await page.locator('#share').click();
       if (!await waitFor(page, () => document.querySelector('#result-title').textContent.includes('已交给系统'))) {
         now = await state(page);
@@ -120,6 +134,10 @@ async function round(page, at, mode, n) {
         if (!now.title.includes('照片已保存') || await protectedEdit()) {
           errors.push(`${where}: explicit confirmation did not clear the unsaved protection`);
         }
+        const previousExport = await page.evaluate(() => ({
+          url: document.querySelector('#result-download').href,
+          count: window.jpegExports,
+        }));
         await page.locator('#result-close').click();
         await waitFor(page, () => !document.querySelector('#result-dialog').open);
         await page.locator('#bar-main').click();
@@ -128,7 +146,23 @@ async function round(page, at, mode, n) {
         if (!now.title.includes('照片已保存') || await protectedEdit() || await confirm.isVisible()) {
           errors.push(`${where}: reopening the same edit lost its confirmed saved state`);
         }
-
+        const reopened = await page.evaluate(() => ({
+          url: document.querySelector('#result-download').href,
+          count: window.jpegExports,
+        }));
+        if (reopened.url !== previousExport.url || reopened.count !== previousExport.count) {
+          errors.push(`${where}: reopening the same edit unnecessarily regenerated the JPEG`);
+        }
+        if (n === 3) {
+          await page.evaluate(() => { window.rejectNextShare = 'NotAllowedError'; });
+          await page.locator('#share').click();
+          await waitFor(page, () => document.querySelector('#result-image').src.startsWith('data:'));
+          now = await state(page);
+          if (!now.title.includes('照片已保存') || await protectedEdit() || await confirm.isVisible()
+            || now.share || !now.problem.includes('仍可再次保存')) {
+            errors.push(`${where}: a rejected re-share lost the confirmation or did not explain the fallback`);
+          }
+        }
       }
     }
   } else if (n === 1) {
@@ -171,6 +205,14 @@ for (const name of profiles) {
       userAgent: mode === 'wechat' ? device.userAgent + wechat : device.userAgent});
     // WeChat on iPhone offers the share menu to pages too (its 转发给朋友 just does not work there).
     if (mode !== 'download') await context.addInitScript(fakeShare, mode === 'wechat' ? 'works' : mode);
+    await context.addInitScript(() => {
+      const toBlob = HTMLCanvasElement.prototype.toBlob;
+      window.jpegExports = 0;
+      HTMLCanvasElement.prototype.toBlob = function (...args) {
+        if (args[1] === 'image/jpeg') window.jpegExports++;
+        return toBlob.apply(this, args);
+      };
+    });
     const page = await context.newPage();
     page.on('pageerror', error => errors.push(`${at} page error: ${error.message}`));
     try {
@@ -192,6 +234,20 @@ for (const name of profiles) {
       await birthday.click();
       await page.waitForTimeout(200);
       await round(page, at, mode, 3);
+      if (await page.evaluate(() => window.jpegExports) !== 3) {
+        errors.push(`${at}: expected one JPEG encoding per distinct edit`);
+      }
+      if (mode === 'download') {
+        await page.evaluate(() => {
+          navigator.share = () => Promise.resolve();
+          navigator.canShare = () => { throw new TypeError('Browser reports no file sharing'); };
+        });
+        await page.locator('#bar-main').click();
+        await page.locator('#result-dialog').waitFor({state: 'visible'});
+        if ((await state(page)).share || !await page.locator('#result-download').isVisible()) {
+          errors.push(`${at}: a throwing canShare disabled ordinary downloading`);
+        }
+      }
     } catch (error) {
       errors.push(`${at}: test stopped: ${String(error.message || error).split('\n').slice(0, 3).join(' ')}`);
     } finally {

@@ -83,6 +83,8 @@ let previewLayout = null;
 let crop = null;
 let pan = null;
 let resultUrl = '';
+let resultBlob = null;
+let resultInline = null;
 let resultFile = null;
 let resultVersion = -1;
 // On iPhone (iOS 15 and 16, WebKit bug 231995), choosing 存储图像 in the share
@@ -714,6 +716,7 @@ function applyAdjustment(next) {
 function markEdited() {
   if (!isUserPhoto) return;
   editVersion++;
+  clearResult();
   unsaved = true;
   if (stampNote) {
     stampNote = '';
@@ -899,6 +902,8 @@ function clearResult() {
   $('share-status').textContent = '';
   confirmSave.hidden = true;
   resultUrl = '';
+  resultBlob = null;
+  resultInline = null;
   resultFile = null;
   resultVersion = -1;
 }
@@ -925,11 +930,22 @@ function holdLead() {
     : '用手指按住成品照片不放，选「存储到“照片”」或「存储图像」，就存进相册了。也可以点「下载到文件」。';
 }
 
+function canShareResult() {
+  if (shareBroken || longPressSave || !resultFile || typeof navigator.share !== 'function'
+    || typeof navigator.canShare !== 'function') return false;
+  try {
+    return navigator.canShare({files: [resultFile]});
+  } catch {
+    // Webviews can expose the API but reject file capability queries.
+    return false;
+  }
+}
+
 function showResult(opener) {
   // A share that never finished means the next one would fail (see sharePending).
   if (sharePending) shareBroken = true;
   const hold = holdToSave();
-  const canShare = !shareBroken && !isWeChat && Boolean(resultFile && navigator.canShare && navigator.canShare({files: [resultFile]}));
+  const canShare = canShareResult();
   // On iPhone and iPad, the share sheet is the direct way into Photos.
   const shareFirst = canShare && isApple && !longPressSave;
   share.hidden = !canShare;
@@ -978,7 +994,7 @@ function showResultHelp(hold, shareFirst) {
 // protected until the user says the current output is saved.
 function showSaveProgress(message, title, confirmed = false) {
   if (confirmed) unsaved = false;
-  savedNote = confirmed;
+  if (confirmed) savedNote = true;
   madeNotSaved = false;
   confirmSave.hidden = confirmed;
   $('result-title').textContent = title;
@@ -1022,8 +1038,15 @@ async function exportPhoto(opener) {
   const photo = image;
   const frame = selected;
   const settings = look(frame);
-  const canvas = document.createElement('canvas');
+  let canvas;
   try {
+    if (sharePending) shareBroken = true;
+    if (resultUrl && resultVersion === edit) {
+      if (holdToSave()) await prepareInlineResult();
+      if (current()) openResultFor(opener);
+      return;
+    }
+    canvas = document.createElement('canvas');
     // Painting the full-size photo blocks the page, so show "正在制作…" first.
     await nextPaint();
     if (!current()) return;
@@ -1036,23 +1059,41 @@ async function exportPhoto(opener) {
     if (!current()) return;
     clearResult();
     resultUrl = URL.createObjectURL(blob);
+    resultBlob = blob;
+    resultInline = inlineImage ? Promise.resolve(inlineImage) : null;
     resultVersion = edit;
     $('result-image').src = inlineImage || resultUrl;
     download.href = resultUrl;
     const filename = exportName(frame);
     download.download = filename;
     if (typeof File === 'function') resultFile = new File([blob], filename, {type: blob.type});
-    showResult(opener);
+    openResultFor(opener);
     track('photo_exported');
-    if (opener === barMain && savesDirectly()) download.click();
   } catch {
     if (current()) $('save-status').textContent = '这次没做好。可以再点一次保存试试，或换一张较小的照片。';
   } finally {
-    canvas.width = 1;
-    canvas.height = 1;
+    release(canvas);
     exporting = false;
     updateSave();
   }
+}
+
+function openResultFor(opener) {
+  showResult(opener);
+  if (opener === barMain && savesDirectly()) download.click();
+}
+
+async function prepareInlineResult() {
+  const blob = resultBlob;
+  if (!blob) return;
+  if (!resultInline) {
+    resultInline = dataUrl(blob).catch(() => {
+      if (blob === resultBlob) resultInline = null;
+      return '';
+    });
+  }
+  const data = await resultInline;
+  if (data && blob === resultBlob) $('result-image').src = data;
 }
 
 download.addEventListener('click', () => {
@@ -1075,8 +1116,15 @@ async function shareStuck() {
   share.hidden = true;
   madeNotSaved = false;
   $('result-close').textContent = '返回挑相框';
-  const file = resultFile;
   $('share-status').textContent = '';
+  if (savedNote) {
+    // Confirmation belongs to the current render, not to a subsequent attempt.
+    $('share-status').textContent = `这次无法打开分享菜单。仍可再次保存：${holdLead()}`;
+    $('download-text').textContent = '下载到文件';
+    showResultHelp(true, false);
+    await prepareInlineResult();
+    return;
+  }
   $('result-title').textContent = '换个方法：按住照片保存';
   $('result-lead').textContent = `${sharePending ? '刚才如果选了「存储图像」，请先到相册检查是否保存。' : ''}${holdLead()}`;
   confirmSave.hidden = false;
@@ -1086,12 +1134,7 @@ async function shareStuck() {
   showResultHelp(true, false);
   updateSave();
   track('photo_share_stuck');
-  try {
-    const data = await dataUrl(file);
-    if (file === resultFile) $('result-image').src = data;
-  } catch {
-    // The blob: picture stays; Safari can usually save that too.
-  }
+  await prepareInlineResult();
 }
 
 share.addEventListener('click', async () => {

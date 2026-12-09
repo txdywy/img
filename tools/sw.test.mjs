@@ -42,7 +42,7 @@ function worker(read) {
       addEventListener: (name, handler) => handlers.set(name, handler)
     },
     caches: {open: async name => {
-      assert.equal(name, 'shiguang-shell-v3:/img/');
+      assert.equal(name, 'shiguang-shell-v4:/img/');
       return cache;
     }},
     fetch(request) {
@@ -156,4 +156,44 @@ test('a hung connection opens a warm shell, then refreshes it only after validat
   slow.resolve(page(nextName));
   await open.done;
   assert.equal(w.entries.get(scope).text, html(nextName));
+});
+
+
+test('a warm navigation waits for complete HTML, not just its headers', async () => {
+  const a = 'const revision = 1;', b = 'const revision = 2;';
+  const oldName = script(a), nextName = script(b);
+  let body;
+  const stream = new ReadableStream({start(controller) { body = controller; }});
+  const candidate = basic(stream, 'text/html');
+  const w = worker(url => {
+    if (url === scope) return page(oldName);
+    if (url === asset(oldName)) return basic(a);
+    if (url === asset(nextName)) return basic(b);
+    throw new Error('Unexpected URL: ' + url);
+  });
+  await w.install();
+  const open = w.request(scope, 'navigate', Promise.resolve(candidate));
+  body.enqueue(new TextEncoder().encode('<!doctype html>'));
+  // The old worker sent the partial HTML to the browser instead of opening the cache.
+  const response = await open.response;
+  // Always close the fake response, even if the prior implementation returned
+  // the incomplete candidate, so a negative regression run terminates promptly.
+  body.enqueue(new TextEncoder().encode(html(nextName).slice('<!doctype html>'.length)));
+  body.close();
+  assert.equal(await response.text(), html(oldName));
+  await open.done;
+  assert.equal(w.entries.get(scope).text, html(nextName));
+});
+
+test('a truncated warm HTML response immediately uses the previous shell', async () => {
+  const content = 'const revision = 1;', name = script(content);
+  const w = worker(url => url === scope ? page(name) : basic(content));
+  await w.install();
+  const broken = basic(new ReadableStream({
+    start(body) { body.error(new Error('connection lost after headers')); }
+  }), 'text/html');
+  const open = w.request(scope, 'navigate', Promise.resolve(broken));
+  assert.equal(await (await open.response).text(), html(name));
+  await open.done;
+  assert.equal(w.entries.get(scope).text, html(name));
 });
