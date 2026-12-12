@@ -19,8 +19,9 @@ function basic(text, type = 'text/javascript', status = 200) {
 }
 const page = (...names) => basic(html(...names), 'text/html; charset=utf-8');
 
-function worker(read) {
+function worker(read, cacheNames = []) {
   const handlers = new Map();
+  const names = new Set(cacheNames);
   const entries = new Map();
   const normalize = request => typeof request === 'string' ? request : request.url;
   const calls = [];
@@ -38,13 +39,18 @@ function worker(read) {
   runInNewContext(source, {
     URL, Response, crypto: webcrypto, AbortController, setTimeout, clearTimeout,
     self: {
-      location: {origin}, registration: {scope}, skipWaiting() {},
+      location: {origin}, registration: {scope}, skipWaiting() {}, clients: {claim: async () => {}},
       addEventListener: (name, handler) => handlers.set(name, handler)
     },
-    caches: {open: async name => {
-      assert.equal(name, 'shiguang-shell-v4:/img/');
-      return cache;
-    }},
+    caches: {
+      open: async name => {
+        assert.equal(name, 'shiguang-shell-v5:/img/');
+        names.add(name);
+        return cache;
+      },
+      keys: async () => [...names],
+      delete: async name => names.delete(name)
+    },
     fetch(request) {
       const url = normalize(request);
       calls.push(url);
@@ -52,7 +58,12 @@ function worker(read) {
     }
   });
   return {
-    entries, calls,
+    entries, calls, names,
+    activate() {
+      let done;
+      handlers.get('activate')({waitUntil(promise) { done = promise; }});
+      return done;
+    },
     install() {
       let done;
       handlers.get('install')({waitUntil(promise) { done = promise; }});
@@ -196,4 +207,13 @@ test('a truncated warm HTML response immediately uses the previous shell', async
   assert.equal(await (await open.response).text(), html(name));
   await open.done;
   assert.equal(w.entries.get(scope).text, html(name));
+});
+
+test('activating drops earlier snapshots of this page and keeps other pages\' caches', async () => {
+  const w = worker(() => { throw new Error('no network expected'); }, [
+    'shiguang', 'shiguang-shell-v2:/img/', 'shiguang-shell-v3:/img/', 'shiguang-shell-v4:/img/',
+    'shiguang-shell-v5:/img/', 'shiguang-shell-v4:/other/', 'someone-else'
+  ]);
+  await w.activate();
+  assert.deepEqual([...w.names].sort(), ['shiguang-shell-v4:/other/', 'shiguang-shell-v5:/img/', 'someone-else']);
 });

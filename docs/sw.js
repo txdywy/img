@@ -5,7 +5,8 @@ var ASSETS = PAGE + 'assets/';
 // Isolate snapshots from the previous worker, which wrote to 'shiguang'.
 // Bump the shell cache epoch when publishing a changed worker, so its install
 // cannot compete with a still-active predecessor. Normal asset releases need no bump.
-var CACHE = 'shiguang-shell-v4:' + new URL(PAGE).pathname;
+var SCOPE_PATH = new URL(PAGE).pathname;
+var CACHE = 'shiguang-shell-v5:' + SCOPE_PATH;
 var pendingSave = Promise.resolve();
 var nextNavigation = 0;
 var latestSaved = 0;
@@ -159,9 +160,28 @@ self.addEventListener('install', function (event) {
   event.waitUntil(install.then(function () { return self.skipWaiting(); }));
 });
 
+// Once this worker is active, earlier workers of this page no longer read their own
+// snapshots, so drop them: the first worker's 'shiguang' cache and older shell epochs
+// for this same page. Another page's caches on this origin are left alone.
+function isStaleCache(name) {
+  if (name === CACHE) return false;
+  if (name === 'shiguang') return true;
+  var match = /^shiguang-shell-v\d+:(.*)$/.exec(name);
+  return !!match && match[1] === SCOPE_PATH;
+}
+
+function dropStaleCaches() {
+  return caches.keys().then(function (names) {
+    return Promise.all(names.filter(isStaleCache).map(function (name) { return caches.delete(name); }));
+  }).catch(function () {});
+}
+
 self.addEventListener('activate', function (event) {
   var preload = self.registration.navigationPreload;
-  event.waitUntil(Promise.resolve(preload && preload.enable()).catch(function () {}).then(function () {
+  event.waitUntil(Promise.all([
+    Promise.resolve(preload && preload.enable()).catch(function () {}),
+    dropStaleCaches()
+  ]).then(function () {
     return self.clients.claim();
   }));
 });

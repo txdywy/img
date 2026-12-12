@@ -60,7 +60,7 @@ try {
       await page.goto(origin + prefix);
       await waitFor(page, () => window.frameAppReady && !!navigator.serviceWorker.controller, prefix + ' worker did not activate');
       const snapshot = await page.evaluate(async prefix => {
-        const cache = await caches.open('shiguang-shell-v4:' + prefix);
+        const cache = await caches.open('shiguang-shell-v5:' + prefix);
         return (await cache.keys()).map(request => new URL(request.url).pathname).sort();
       }, prefix);
       assert.ok(snapshot.includes(prefix), prefix + ' missing the cached HTML');

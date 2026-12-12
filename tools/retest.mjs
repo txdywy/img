@@ -271,6 +271,17 @@ async function toggle(page, want) {
   await context.close();
 }
 
+// A 50 MP Android photo (8192×6144, 50.3 million pixels) is not refused as too big on a phone.
+{
+  const {context, page} = await newPage();
+  // Header only: the size check passes, then decoding fails, so the page says it could not open it.
+  const chunk = Buffer.from('89504e470d0a1a0a0000000d4948445200002000000018000802000000000000000000000049454e4400000000', 'hex');
+  await page.setInputFiles('#file', {name: 'fifty-mp.png', mimeType: 'image/png', buffer: chunk});
+  await waitFor(page, () => /打不开|太大/.test(document.querySelector('#status').textContent));
+  if ((await text(page, '#status')).includes('太大')) failed.push('4: a 50 MP phone photo was refused as too big');
+  await context.close();
+}
+
 // 3. iPhone download: Safari asks once more and never tells the page the answer.
 {
   const {context, page} = await newPage();
