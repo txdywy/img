@@ -9,19 +9,24 @@ const byteString = (view, start, size) => {
   return value;
 };
 
-function readDate(view, start, little, entry) {
-  const count = view.getUint32(entry + 4, little);
-  if (view.getUint16(entry + 2, little) !== 2 || count < 10) return null;
-  const text = byteString(view, start + view.getUint32(entry + 8, little), 10);
-  const match = /^(\d{4})[:\-](\d{2})[:\-](\d{2})$/.exec(text);
+export function parsePhotoDay(text) {
+  const match = /^(\d{4})[.\/:-](\d{1,2})[.\/:-](\d{1,2})$/.exec(text.trim());
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
   if (year < 1900 || year > new Date().getFullYear() + 1 || month < 1 || month > 12
     || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return null;
-  if (year === 1970 && month === 1 && day === 1) return null;
   return {year, month, day};
+}
+
+function readDate(view, start, little, entry) {
+  const count = view.getUint32(entry + 4, little);
+  if (view.getUint16(entry + 2, little) !== 2 || count < 10) return null;
+  const text = byteString(view, start + view.getUint32(entry + 8, little), 10);
+  if (!/^\d{4}[:-]\d{2}[:-]\d{2}$/.test(text)) return null;
+  const date = parsePhotoDay(text);
+  return date && !(date.year === 1970 && date.month === 1 && date.day === 1) ? date : null;
 }
 
 function readTiff(view, start) {

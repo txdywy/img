@@ -256,6 +256,11 @@ dialog::backdrop { background: #32231995; }
 .dialog-inner ol { padding-inline-start: 1.55rem; margin-block: .5rem 1rem; }
 .dialog-inner li + li { margin-top: .35rem; }
 .dialog-inner form { margin-top: 1rem; }
+.date-form { display: grid; gap: .5rem; }
+.date-form input {
+  width: 100%; min-width: 0; min-height: var(--tap); padding: .35rem .6rem;
+  color: var(--ink); border: 1px solid var(--edge); border-radius: .5rem; background: var(--panel);
+}
 .dialog-inner summary { padding-block: .6rem; cursor: pointer; }
 .dialog-inner details p + p { margin-top: .6rem; }
 .dialog-inner .status:empty { display: none; }
@@ -464,7 +469,7 @@ dialog::backdrop { background: #32231995; }
     padding: calc(.6rem + env(safe-area-inset-top)) .5rem calc(.6rem + env(safe-area-inset-bottom));
   }
   #frame-dialog h2 { font-size: 1.15rem; margin-bottom: .4rem; }
-  #frame-preview { max-height: calc(100vh - 13rem); }
+  #frame-preview { max-height: calc(100vh - 13rem); max-height: max(6rem, calc(100vh - 13rem)); }
   .zoom-view.both, .zoom-view.tall { max-height: calc(100vh - 15rem); }
   #frame-dialog form { margin-top: auto; padding-top: .75rem; }
   #frame-dialog form .button { width: 100%; min-height: 3.25rem; font-size: 1.2rem; }

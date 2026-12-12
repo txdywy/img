@@ -44,7 +44,7 @@ function worker(read, cacheNames = []) {
     },
     caches: {
       open: async name => {
-        assert.equal(name, 'shiguang-shell-v5:/img/');
+        assert.equal(name, 'shiguang-shell-v6:/img/');
         names.add(name);
         return cache;
       },
@@ -98,8 +98,8 @@ test('an older network response finishing last cannot replace the newer offline 
   assert.equal(w.entries.get(scope).text, html(names[2]));
   delayed.resolve(page(names[1]));
   await older.done;
-  // The older network response still goes to its own online tab. It did not reach the offline cache.
-  assert.equal(await (await older.response).text(), html(names[1]));
+  // The late navigation can use the newer release, already checked and cached.
+  assert.equal(await (await older.response).text(), html(names[2]));
   assert.equal(w.entries.get(scope).text, html(names[2]));
   assert.equal(w.entries.has(asset(names[0])), true);
   assert.equal(w.entries.has(asset(names[2])), true);
@@ -121,12 +121,16 @@ test('a mismatched transitive import does not partially publish a new offline sh
     throw new Error('Unexpected network URL ' + url);
   });
   await w.install();
-  await w.request(scope, 'navigate', Promise.resolve(page(names[1]))).done;
+  const broken = w.request(scope, 'navigate', Promise.resolve(page(names[1])));
+  assert.equal(await (await broken.response).text(), html(names[0]));
+  await broken.done;
   assert.equal(w.entries.get(scope).text, html(names[0]));
   assert.equal(w.entries.has(asset(names[1])), false);
   assert.equal(w.entries.has(asset(dependencyName)), false);
   repaired = true;
-  await w.request(scope, 'navigate', Promise.resolve(page(names[1]))).done;
+  const fixed = w.request(scope, 'navigate', Promise.resolve(page(names[1])));
+  assert.equal(await (await fixed.response).text(), html(names[1]));
+  await fixed.done;
   assert.equal(w.entries.get(scope).text, html(names[1]));
   assert.equal(w.entries.get(asset(dependencyName)).text, dependency);
 });
@@ -147,6 +151,23 @@ test('a failed online navigation serves the last complete page for /img/index.ht
   await w.install();
   const response = await w.request(scope + 'index.html', 'navigate', Promise.resolve(basic('temporary', 'text/html', 503))).response;
   assert.equal(await response.text(), html(name));
+});
+
+test('HTTP 200 maintenance HTML leaves the last complete release available online and offline', async () => {
+  const initial = 'const revision = 1;', name = script(initial);
+  let offline = false;
+  const w = worker(url => {
+    if (offline) throw new Error('network offline');
+    return url === scope ? page(name) : basic(initial);
+  });
+  await w.install();
+  const maintenance = '<title>Maintenance</title><link href="./assets/style.' + hash('body{}') + '.css">';
+  const visit = w.request(scope, 'navigate', Promise.resolve(basic(maintenance, 'text/html')));
+  assert.equal(await (await visit.response).text(), html(name));
+  await visit.done;
+  offline = true;
+  assert.equal(await (await w.request(scope, 'navigate').response).text(), html(name));
+  assert.equal(w.entries.get(scope).text, html(name));
 });
 
 test('a hung connection opens a warm shell, then refreshes it only after validation', async () => {
@@ -212,8 +233,8 @@ test('a truncated warm HTML response immediately uses the previous shell', async
 test('activating drops earlier snapshots of this page and keeps other pages\' caches', async () => {
   const w = worker(() => { throw new Error('no network expected'); }, [
     'shiguang', 'shiguang-shell-v2:/img/', 'shiguang-shell-v3:/img/', 'shiguang-shell-v4:/img/',
-    'shiguang-shell-v5:/img/', 'shiguang-shell-v4:/other/', 'someone-else'
+    'shiguang-shell-v5:/img/', 'shiguang-shell-v6:/img/', 'shiguang-shell-v4:/other/', 'someone-else'
   ]);
   await w.activate();
-  assert.deepEqual([...w.names].sort(), ['shiguang-shell-v4:/other/', 'shiguang-shell-v5:/img/', 'someone-else']);
+  assert.deepEqual([...w.names].sort(), ['shiguang-shell-v4:/other/', 'shiguang-shell-v6:/img/', 'someone-else']);
 });

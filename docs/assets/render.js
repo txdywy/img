@@ -453,7 +453,24 @@ export function placement(image, options, area) {
   return {zoom, w, h, cx: area.x + w / 2 + (area.w - w) * x, cy: area.y + h / 2 + (area.h - h) * y};
 }
 
-export function paint(canvas, image, frame, options, {width, height, m, area}) {
+// Map the visible opening into the source's coordinates before drawing a large
+// crop. The editor stores 90-degree turns, so the source rectangle stays square to its axes.
+function drawCrop(ctx, image, area, {zoom, cx, cy}, rotation) {
+  const x = (area.x - cx) / zoom;
+  const y = (area.y - cy) / zoom;
+  const w = area.w / zoom;
+  const h = area.h / zoom;
+  const [left, top, width, height] = [
+    [x, y, w, h], [y, -x - w, h, w], [-x - w, -y - h, w, h], [-y - h, x, h, w],
+  ][rotation / 90];
+  const sx = Math.max(0, left + image.width / 2);
+  const sy = Math.max(0, top + image.height / 2);
+  const sw = Math.min(image.width, left + image.width / 2 + width) - sx;
+  const sh = Math.min(image.height, top + image.height / 2 + height) - sy;
+  ctx.drawImage(image, sx, sy, sw, sh, (sx - image.width / 2) * zoom, (sy - image.height / 2) * zoom, sw * zoom, sh * zoom);
+}
+
+export function paint(canvas, image, frame, options, {width, height, m, area}, cropSource = false) {
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
   const ctx = canvas.getContext('2d', {alpha: false});
@@ -465,7 +482,8 @@ export function paint(canvas, image, frame, options, {width, height, m, area}) {
   ctx.restore();
   box(ctx, area.x, area.y, area.w, area.h, frame.paper);
   if (image) {
-    const {zoom, cx, cy} = placement(image, options, area);
+    const place = placement(image, options, area);
+    const {zoom, cx, cy} = place;
     ctx.save();
     ctx.beginPath();
     ctx.rect(area.x, area.y, area.w, area.h);
@@ -473,7 +491,8 @@ export function paint(canvas, image, frame, options, {width, height, m, area}) {
     ctx.imageSmoothingQuality = 'high';
     ctx.translate(cx, cy);
     ctx.rotate(options.rotation * Math.PI / 180);
-    ctx.drawImage(image, -image.width * zoom / 2, -image.height * zoom / 2, image.width * zoom, image.height * zoom);
+    if (cropSource) drawCrop(ctx, image, area, place, options.rotation);
+    else ctx.drawImage(image, -image.width * zoom / 2, -image.height * zoom / 2, image.width * zoom, image.height * zoom);
     ctx.restore();
   }
   ctx.strokeStyle = frame.accent;
