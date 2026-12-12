@@ -6,7 +6,7 @@ var ASSETS = PAGE + 'assets/';
 // Bump the shell cache epoch when publishing a changed worker, so its install
 // cannot compete with a still-active predecessor. Normal asset releases need no bump.
 var SCOPE_PATH = new URL(PAGE).pathname;
-var CACHE = 'shiguang-shell-v5:' + SCOPE_PATH;
+var CACHE = 'shiguang-shell-v6:' + SCOPE_PATH;
 var pendingSave = Promise.resolve();
 var nextNavigation = 0;
 var latestSaved = 0;
@@ -63,7 +63,9 @@ function pageAssets(html) {
     if (!url || (!fingerprint(url) && !mediaType(url))) throw new Error('Unversioned or invalid shell asset: ' + match[1]);
     found.push(url);
   }
-  if (!found.some(fingerprint)) throw new Error('No versioned shell assets');
+  if (!found.some(function (url) { return /\/app\.[0-9a-f]{12}\.js$/.test(url.pathname); })) {
+    throw new Error('No application entry point');
+  }
   return found;
 }
 
@@ -83,7 +85,7 @@ async function gather(cache, html, signal, cacheOnly) {
   async function get(url) {
     if (wanted.has(url.href)) return;
     wanted.add(url.href);
-    var file = await cache.match(url.href);
+    var file = await cache.match(url.href, {ignoreVary: true});
     if (!await isVerified(file, url)) {
       if (cacheOnly) throw new Error('Incomplete previous shell');
       file = await verifiedFromNetwork(url.href, url, signal);
@@ -103,7 +105,7 @@ function queueSave(response, navigation) {
   var task = pendingSave.then(async function () {
     // Navigation A can finish its network request after newer navigation B.
     // A must not even stage assets if B has already published a complete shell.
-    if (navigation <= latestSaved) return;
+    if (navigation <= latestSaved) return false;
     var cache = await caches.open(CACHE);
     var html = await response.clone().text();
     var controller = new AbortController();
@@ -125,6 +127,7 @@ function queueSave(response, navigation) {
               !(oldAssets && oldAssets.wanted.has(request.url))) await cache.delete(request);
         }
       }
+      return true;
     } finally {
       clearTimeout(timer);
     }
@@ -206,12 +209,18 @@ function networkFirst(event) {
       deadline = setTimeout(function () { controller.abort(); resolve(null); }, 15000);
     })
   ]).finally(function () { clearTimeout(deadline); });
-  event.waitUntil(network.then(function (response) {
+  var prepared = network.then(function (response) {
     if (isHtml(response)) return queueSave(response.clone(), navigation);
-  }).catch(function () {}));
+    return false;
+  }).catch(function () { return false; });
+  event.waitUntil(prepared);
   var networkAnswer = network.then(async function (response) {
-    if (!response || response.status >= 500) return await cached || response || Response.error();
-    return response;
+    var last = await cached;
+    if (!last) return response || Response.error();
+    // A warm navigation can keep using a complete release while the origin is
+    // serving maintenance HTML, or only some files of the next release.
+    if (await prepared) return response;
+    return await savedPage().catch(function () { return null; }) || last;
   });
   var cacheAnswer = new Promise(function (resolve) {
     softTimer = setTimeout(function () {
@@ -225,7 +234,7 @@ function networkFirst(event) {
 
 async function versionedAsset(request, url) {
   var cache = await caches.open(CACHE);
-  var saved = await cache.match(request);
+  var saved = await cache.match(url.href, {ignoreVary: true});
   if (await isVerified(saved, url)) return saved;
   // Do not fill the cache piecemeal from normal page loads. A new version only
   // becomes offline-ready if its complete snapshot has been checked and saved.

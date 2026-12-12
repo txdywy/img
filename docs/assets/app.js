@@ -1,8 +1,8 @@
 import {frames, categories, byId} from './frames.js?v=22';
 import {fixedLayout, layout, layoutInBox, paint, photoRatio, placement} from './render.js?v=22';
 import {setupAnalytics, track} from './analytics.js?v=22';
-import {closeDialog, keepTabInside, openDialog, pushLayer, releaseLayer} from './dialog.js?v=22';
-import {inspectPhoto} from './photo-date.js?v=22';
+import {closeDialog, isolateOutside, keepTabInside, openDialog, pushLayer, releaseLayer} from './dialog.js?v=22';
+import {inspectPhoto, parsePhotoDay} from './photo-date.js?v=22';
 
 const $ = id => document.getElementById(id);
 const stage = $('stage');
@@ -16,6 +16,8 @@ const status = $('status');
 const resultDialog = $('result-dialog');
 const download = $('result-download');
 const share = $('share');
+const dateDialog = $('date-dialog');
+const manualDate = $('manual-date');
 // Older cached HTML may still be open during the first content-fingerprinted release.
 const confirmSave = $('result-confirm') || (() => {
   const button = document.createElement('button');
@@ -64,7 +66,8 @@ const pinnedPhone = {get matches() { return phoneLayout.matches && !document.doc
 const twoColumns = window.matchMedia('(min-width: 46.01rem)');
 let exportNumber = 0;
 
-// image is full resolution for export; the smaller copies keep redraws fast.
+// Keep the compressed original for high-resolution crops. Smaller rasters keep redraws fast.
+let originalPhoto = null;
 let image = null;
 let previewSource = null;
 let thumbSource = null;
@@ -88,6 +91,7 @@ let resultBlob = null;
 let resultInline = null;
 let resultFile = null;
 let resultVersion = -1;
+let resultReduced = false;
 // On iPhone (iOS 15 and 16, WebKit bug 231995), choosing 存储图像 in the share
 // sheet saves the photo but the share never finishes, and every later share fails
 // until the page is reloaded; iOS 14 had a similar fault (bug 216913). So the
@@ -295,7 +299,7 @@ function drawPreview() {
   if (!image || !previewDirty) return;
   previewDirty = false;
   const settings = look(selected);
-  previewLayout = layout(image, selected, settings, previewEdge);
+  previewLayout = layout(originalPhoto || image, selected, settings, previewEdge);
   paint(preview, previewSource, selected, settings, previewLayout);
   preview.setAttribute('aria-label', `${isUserPhoto ? '照片' : '示例照片'}预览，${selected.name}相框`);
   $('stage-badge').textContent = (isUserPhoto ? '' : '示例 · ') + selected.name;
@@ -488,36 +492,51 @@ function validatePhotoSize(width, height) {
   }
 }
 
-async function readPhoto(file) {
+async function withDecodedPhoto(file, use) {
   const url = URL.createObjectURL(file);
+  let photo;
   try {
-    const photo = await loadImage(url);
+    photo = await loadImage(url);
+    return await use(photo);
+  } finally {
+    if (photo) photo.removeAttribute('src');
+    URL.revokeObjectURL(url);
+  }
+}
+
+function readPhoto(file) {
+  return withDecodedPhoto(file, async photo => {
     // Catch formats whose primary image dimensions are not available in the header.
     validatePhotoSize(photo.naturalWidth, photo.naturalHeight);
     const scale = Math.min(1, exportEdge / Math.max(photo.naturalWidth, photo.naturalHeight),
       Math.sqrt(exportPixels / (photo.naturalWidth * photo.naturalHeight)));
     const width = Math.max(1, Math.round(photo.naturalWidth * scale));
     const height = Math.max(1, Math.round(photo.naturalHeight * scale));
+    const original = {file, width: photo.naturalWidth, height: photo.naturalHeight};
     if (scale < 1 && typeof createImageBitmap === 'function') {
       try {
-        return await createImageBitmap(photo, {
+        const raster = await createImageBitmap(photo, {
           imageOrientation: 'from-image', resizeWidth: width, resizeHeight: height, resizeQuality: 'high',
         });
+        if (raster.width === width && raster.height === height) return {raster, original};
+        raster.close();
       } catch {
         // Older browsers reject these options; the Canvas copy below keeps the photo upright.
       }
     }
-    // Copy into a canvas so the photo stays drawable after its URL is revoked.
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(photo, 0, 0, width, height);
-    return canvas;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+    try {
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(photo, 0, 0, width, height);
+      return {raster: canvas, original};
+    } catch (error) {
+      release(canvas);
+      throw error;
+    }
+  });
 }
 
 // HEIC and HEIF photos start with an ISO media box whose brand names the format.
@@ -555,13 +574,15 @@ async function importPhoto(file) {
     photoReads = job.catch(() => {});
     const photo = await job;
     if (version !== importVersion) {
-      release(photo);
+      if (photo) release(photo.raster);
       return;
     }
     const first = !isUserPhoto;
-    setImage(photo);
+    setImage(photo.raster);
+    originalPhoto = photo.original;
     editVersion++;
     closeDialog(resultDialog);
+    if (dateDialog) closeDialog(dateDialog);
     clearResult();
     stamp.taken = metadata.date;
     stamp.status = metadata.dateStatus;
@@ -688,8 +709,9 @@ function syncOptions() {
   $('fit-area').hidden = original;
   crop = null;
   if (image && !original && options.fit === 'cover') {
-    const {area} = layout(image, selected, look(selected), previewEdge);
-    const difference = Math.log(photoRatio(image, options.rotation) / (area.w / area.h));
+    const source = originalPhoto || image;
+    const {area} = layout(source, selected, look(selected), previewEdge);
+    const difference = Math.log(photoRatio(source, options.rotation) / (area.w / area.h));
     if (Math.abs(difference) > .005) crop = {x: difference > 0, y: difference < 0};
   }
   // Say plainly which part of the photo is cut off, so nobody loses a person without noticing.
@@ -760,25 +782,51 @@ $('reset').addEventListener('click', () => applyAdjustment(defaults));
 // On phones 调整 and 改字 open as sheets over the lower half of the screen.
 // A tap outside, Esc, the Back button or the button at the bottom closes them.
 const sheets = [$('adjust'), $('words')];
+let activeSheet = null;
+let sheetLayer = null;
+let restoreSheetBackground = null;
 
 function closeSheet(sheet, focus = true) {
-  if (!sheet.open) return;
+  if (!sheet || !sheet.open) return;
   sheet.open = false;
   if (focus) sheet.querySelector('summary').focus({preventScroll: true});
+}
+
+function syncSheetModal() {
+  const tools = $('dock-tools');
+  if (restoreSheetBackground) {
+    restoreSheetBackground();
+    restoreSheetBackground = null;
+  }
+  if (activeSheet && phoneLayout.matches) {
+    if (!activeSheet.contains(document.activeElement)) activeSheet.querySelector('summary').focus({preventScroll: true});
+    const title = activeSheet.querySelector('.sheet-title');
+    if (!title.id) title.id = activeSheet.id + '-title';
+    tools.setAttribute('role', 'dialog');
+    tools.setAttribute('aria-modal', 'true');
+    tools.setAttribute('aria-labelledby', title.id);
+    restoreSheetBackground = isolateOutside(activeSheet, $('sheet-backdrop'));
+  } else {
+    tools.removeAttribute('role');
+    tools.removeAttribute('aria-modal');
+    tools.removeAttribute('aria-labelledby');
+  }
 }
 
 for (const sheet of sheets) {
   sheet.addEventListener('toggle', () => {
     if (sheet.open) {
-      for (const other of sheets) if (other !== sheet) closeSheet(other, false);
-      sheet.layer = pushLayer(() => closeSheet(sheet));
-    } else {
-      releaseLayer(sheet.layer);
-      sheet.layer = null;
+      if (activeSheet && activeSheet !== sheet) closeSheet(activeSheet, false);
+      activeSheet = sheet;
+      if (!sheetLayer) sheetLayer = pushLayer(() => closeSheet(activeSheet));
+    } else if (activeSheet === sheet) {
+      activeSheet = null;
+      releaseLayer(sheetLayer);
+      sheetLayer = null;
     }
-    const open = sheets.some(item => item.open);
-    $('dock').classList.toggle('sheet-open', open);
-    $('sheet-backdrop').hidden = !open;
+    $('dock').classList.toggle('sheet-open', Boolean(activeSheet));
+    $('sheet-backdrop').hidden = !activeSheet;
+    syncSheetModal();
   });
   sheet.querySelector('[data-close-sheet]').addEventListener('click', () => closeSheet(sheet));
 }
@@ -907,6 +955,7 @@ function clearResult() {
   resultInline = null;
   resultFile = null;
   resultVersion = -1;
+  resultReduced = false;
 }
 
 // Frame name, local date and a number, so the file is easy to recognise in Downloads.
@@ -959,7 +1008,7 @@ function showResult(opener) {
   download.className = `button ${shareFirst || hold ? 'secondary' : 'primary'}`;
   $('share-text').textContent = shareFirst ? '保存到相册' : '发给家人或其他应用';
   $('download-text').textContent = shareFirst || (hold && isApple) ? '下载到文件' : '下载照片';
-  $('share-status').textContent = '';
+  $('share-status').textContent = resultReduced ? '这台设备已用较小尺寸制作这张照片。' : '';
   const lead = $('result-lead');
   lead.classList.remove('saved');
   // Honest about the one step that is left: the photo is made, not yet saved.
@@ -1028,6 +1077,30 @@ function savesDirectly() {
   return coarsePointer.matches && phoneLayout.matches && !isApple && !longPressSave;
 }
 
+async function renderExport(canvas, photo, original, frame, settings, current) {
+  const prepared = layout(photo, frame, settings, exportEdge, exportPixels);
+  const cropped = settings.ratio !== 'original' && settings.fit === 'cover';
+  const full = cropped && layout(original, frame, settings, exportEdge, exportPixels);
+  const needsOriginal = full && (full.width > prepared.width || full.height > prepared.height);
+  if (needsOriginal) {
+    try {
+      // Reuse the decoder queue so a pending crop and a new import cannot decode two originals at once.
+      const draw = photoReads.then(() => current() && withDecodedPhoto(original.file, source => {
+        if (current()) paint(canvas, source, frame, settings, full, true);
+      }));
+      photoReads = draw.catch(() => {});
+      await draw;
+      if (!current()) return null;
+      return {blob: await encode(canvas), reduced: false};
+    } catch {
+      release(canvas);
+    }
+  }
+  if (!current()) return null;
+  paint(canvas, photo, frame, settings, prepared);
+  return {blob: await encode(canvas), reduced: Boolean(needsOriginal)};
+}
+
 async function exportPhoto(opener) {
   if (!isUserPhoto || reading || exporting || !image) return;
   exporting = true;
@@ -1037,6 +1110,7 @@ async function exportPhoto(opener) {
   const edit = editVersion;
   const current = () => version === importVersion && edit === editVersion;
   const photo = image;
+  const original = originalPhoto;
   const frame = selected;
   const settings = look(frame);
   let canvas;
@@ -1051,9 +1125,11 @@ async function exportPhoto(opener) {
     // Painting the full-size photo blocks the page, so show "正在制作…" first.
     await nextPaint();
     if (!current()) return;
-    paint(canvas, photo, frame, settings, layout(photo, frame, settings, exportEdge, exportPixels));
-    const blob = await encode(canvas);
-    if (!current()) return;
+    const output = await renderExport(canvas, photo, original, frame, settings, current);
+    if (!output || !current()) return;
+    const {blob, reduced} = output;
+    release(canvas);
+    canvas = null;
     // WeChat's long-press menu cannot save a blob: picture, so give it the image data itself.
     if (sharePending) shareBroken = true;
     const inlineImage = holdToSave() ? await dataUrl(blob) : '';
@@ -1063,6 +1139,7 @@ async function exportPhoto(opener) {
     resultBlob = blob;
     resultInline = inlineImage ? Promise.resolve(inlineImage) : null;
     resultVersion = edit;
+    resultReduced = reduced;
     $('result-image').src = inlineImage || resultUrl;
     download.href = resultUrl;
     const filename = exportName(frame);
@@ -1080,6 +1157,7 @@ async function exportPhoto(opener) {
 }
 
 function openResultFor(opener) {
+  if (document.querySelector('dialog[open]') || (activeSheet && phoneLayout.matches)) return;
   showResult(opener);
   if (opener === barMain && savesDirectly()) download.click();
 }
@@ -1104,7 +1182,7 @@ download.addEventListener('click', () => {
   // A browser may ask first (iPhone Safari always does, many Android browsers and some
   // computers too), may be told to block downloads, and never tells the page what
   // happened. So the window says what to tap if asked, and the page claims nothing.
-  if (isApple) showSaveProgress('点了「下载」，照片就存进「文件」App 的「下载项」。', '请在弹出的窗口里点「下载」');
+  if (isApple) showSaveProgress('点了「下载」，到「文件」App 的「下载项」查看照片。', '请在弹出的窗口里点「下载」');
   else showSaveProgress(isAndroid ? '如果浏览器问要不要下载，请点「下载」。然后到手机的「下载」里查看。'
     : '如果浏览器问存到哪里，点「保存」。否则可以在浏览器的「下载」中查看。', '请查看下载');
   $('download-text').textContent = '再存一次';
@@ -1139,9 +1217,10 @@ async function shareStuck() {
 }
 
 share.addEventListener('click', async () => {
+  if (share.hidden || !resultFile) return;
   const message = $('share-status');
-  if (isApple && sharePending) {
-    void shareStuck();
+  if (sharePending) {
+    if (isApple) void shareStuck();
     return;
   }
   sharePending = true;
@@ -1165,7 +1244,7 @@ share.addEventListener('click', async () => {
     }
     shareBroken = true;
     share.hidden = true;
-    message.textContent = '无法打开分享菜单。请点「下载照片」，或按住照片保存。';
+    message.textContent = `无法打开分享菜单。请点「${$('download-text').textContent}」。`;
   }
 });
 
@@ -1187,6 +1266,15 @@ function openFrameView(opener) {
     corner.getContext('2d').drawImage(swatch, 0, 0, 180, 180, 0, 0, 180, 180);
   }
   openDialog($('frame-dialog'), opener);
+  fitFullFrame();
+}
+
+function fitFullFrame() {
+  if (zoomed || !$('frame-dialog').hasAttribute('open')) return;
+  const canvas = $('frame-preview');
+  const height = parseFloat(getComputedStyle(canvas).maxHeight);
+  const width = $('zoom-view').clientWidth;
+  canvas.style.width = `${height > 0 ? Math.min(width, height * canvas.width / canvas.height) : width}px`;
 }
 
 // Long panoramas and tall photos: draw a sharper copy and let people scroll along it.
@@ -1210,6 +1298,7 @@ function drawFramePreview(zoom) {
   viewport.tabIndex = zoom ? 0 : -1;
   canvas.style.width = '';
   canvas.style.height = '';
+  if (!zoom) fitFullFrame();
   if (zoom && long && wide) canvas.style.height = `${Math.min(window.innerHeight * .5, view.height / pixelRatio())}px`;
   if (zoom && !long) canvas.style.width = `${Math.round(viewport.clientWidth * 2)}px`;
   viewport.scrollLeft = zoom && !long ? (viewport.scrollWidth - viewport.clientWidth) / 2 : 0;
@@ -1355,13 +1444,9 @@ function fitFrameHead() {
   head.classList.add('stacked');
 }
 
-$('date-on').addEventListener('change', event => {
-  stamp.on = event.target.checked;
-  // Turned on for a photo without a taken date: the person chose today, and is told so.
-  if (stamp.on) {
-    if (!stampHasDate()) stamp.typed = null;
-    if (stamp.typed === null && !stamp.taken) stamp.fallback = localDay();
-  }
+function setStamp(on) {
+  stamp.on = on;
+  $('date-on').checked = stampOn(selected);
   markEdited();
   syncCaption();
   syncOptions();
@@ -1373,7 +1458,47 @@ $('date-on').addEventListener('change', event => {
     : stamp.status === 'unreadable' ? '没读到拍照日期，印的是今天' : '照片里没有拍照日期，印的是今天';
   showStatus(stampNote);
   track('date_toggled');
+}
+
+$('date-on').addEventListener('change', event => {
+  const on = event.target.checked;
+  if (on && !stamp.taken && dateDialog) {
+    event.target.checked = false;
+    $('date-dialog-title').textContent = stamp.status === 'unreadable' ? '这张照片没读到拍摄日期' : '这张照片没有拍摄日期';
+    manualDate.value = stamp.typed || '';
+    manualDate.setCustomValidity('');
+    openDialog(dateDialog, event.target);
+    return;
+  }
+  if (on && !stampHasDate()) {
+    stamp.typed = null;
+    if (!stamp.taken) stamp.fallback = localDay();
+  }
+  setStamp(on);
 });
+
+if (manualDate) {
+  manualDate.addEventListener('input', () => manualDate.setCustomValidity(''));
+  $('date-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const date = parsePhotoDay(manualDate.value);
+    if (!date) {
+      manualDate.setCustomValidity('请输入有效的拍摄日期，例如 1986.5.20。');
+      manualDate.reportValidity();
+      return;
+    }
+    stamp.typed = `${date.year}.${date.month}.${date.day}`;
+    stamp.fallback = null;
+    setStamp(true);
+    closeDialog(dateDialog);
+  });
+  $('date-today').addEventListener('click', () => {
+    stamp.typed = null;
+    stamp.fallback = localDay();
+    setStamp(true);
+    closeDialog(dateDialog);
+  });
+}
 
 // Phones: the preview shrinks to leave room under it for the categories and a whole
 // row of frame cards above the bottom bar, also on small screens and with large text.
@@ -1434,7 +1559,7 @@ function layoutPage() {
   const bar = $('bar');
   root.style.setProperty('--bar-h', `${phoneLayout.matches ? bar.offsetHeight : 0}px`);
   // The box takes the photo's shape, not the frame's, so trying frames never resizes it.
-  const shape = image && image.width && image.height ? image.width / image.height : sampleShape;
+  const shape = originalPhoto ? originalPhoto.width / originalPhoto.height : sampleShape;
   const style = getComputedStyle(stage);
   const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
   const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
@@ -1480,6 +1605,7 @@ function layoutPage() {
 }
 
 window.addEventListener('resize', scheduleLayout);
+window.addEventListener('resize', fitFullFrame);
 // iPhone Safari shows the pressed look of buttons (:active) only when the page listens to touches.
 document.addEventListener('touchstart', () => {}, {passive: true});
 // Safari before 14 and old Android browsers only know addListener.
@@ -1488,6 +1614,7 @@ function onMediaChange(query, run) {
   else if (query.addListener) query.addListener(run);
 }
 for (const query of [phoneLayout, twoColumns]) onMediaChange(query, scheduleLayout);
+onMediaChange(phoneLayout, syncSheetModal);
 // Turning a tablet can switch between one-tap and two-tap saving.
 for (const query of [phoneLayout, coarsePointer]) onMediaChange(query, updateBar);
 if ('ResizeObserver' in window) {

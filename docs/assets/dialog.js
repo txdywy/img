@@ -5,6 +5,26 @@ const openers = new WeakMap();
 const layers = [];
 let ownBacks = 0;
 
+// Keep background controls out of both keyboard navigation and screen-reader browsing.
+export function isolateOutside(container, dismissArea) {
+  const changed = [];
+  for (let element = container; element !== document.body; element = element.parentElement) {
+    for (const sibling of element.parentElement.children) {
+      if (sibling === element || sibling === dismissArea) continue;
+      changed.push([sibling, sibling.hasAttribute('inert'), sibling.getAttribute('aria-hidden')]);
+      sibling.setAttribute('inert', '');
+      sibling.setAttribute('aria-hidden', 'true');
+    }
+  }
+  return () => {
+    for (const [element, inert, hidden] of changed) {
+      if (!inert) element.removeAttribute('inert');
+      if (hidden === null) element.removeAttribute('aria-hidden');
+      else element.setAttribute('aria-hidden', hidden);
+    }
+  };
+}
+
 export function keepTabInside(event, container) {
   const controls = Array.from(container.querySelectorAll('summary, button:not(:disabled), input:not(:disabled), a[href]'))
     .filter(control => control.getClientRects().length > 0);
@@ -66,15 +86,17 @@ export function openDialog(dialog, opener = document.activeElement) {
   }
   const backdrop = document.createElement('div');
   backdrop.className = 'dialog-fallback-backdrop';
+  backdrop.setAttribute('aria-hidden', 'true');
   dialog.parentNode.insertBefore(backdrop, dialog);
   dialog.fallbackBackdrop = backdrop;
   dialog.classList.add('dialog-fallback');
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('open', '');
-  const first = Array.from(dialog.querySelectorAll('[autofocus], button, a[href], summary'))
+  const first = dialog.querySelector('[autofocus]') || Array.from(dialog.querySelectorAll('button, input, a[href], summary'))
     .find(control => control.getClientRects().length > 0);
   if (first) first.focus();
+  dialog.restoreBackground = isolateOutside(dialog, backdrop);
 }
 
 export function closeDialog(dialog) {
@@ -86,6 +108,8 @@ export function closeDialog(dialog) {
   dialog.removeAttribute('open');
   dialog.fallbackBackdrop.remove();
   dialog.fallbackBackdrop = null;
+  dialog.restoreBackground();
+  dialog.restoreBackground = null;
   dialog.dispatchEvent(new Event('close'));
 }
 

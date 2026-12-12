@@ -268,19 +268,26 @@ async function travel() {
   const label = await page.locator('#preview').getAttribute('aria-label');
   if (!label.includes('出游纪念')) errors.push(`${at}: 出游纪念 was not chosen (${label})`);
   const tripExportOff = await readResult();
-  // One tap prints today and says so; it then follows every frame.
   await inSight(page, page.locator('#date-switch'));
   const tripBefore = await snapshot(page);
-  // Activate in place; this case compares layout, not locator auto-scroll on the sticky dock.
+  // Fill in an older photo's date from the switch, without leaving this frame.
   await page.locator('#date-switch').evaluate(label => label.click());
+  await page.locator('#date-dialog form[method="dialog"] button').click();
+  if (await page.locator('#date-on').isChecked()) errors.push(`${at}: cancelling added a date`);
+  await page.locator('#date-switch').evaluate(label => label.click());
+  await page.locator('#manual-date').fill('1986.2.31');
+  await page.locator('#date-form button[type="submit"]').click();
+  if (!(await page.locator('#date-dialog').isVisible())) errors.push(`${at}: an invalid calendar date was accepted`);
+  await page.locator('#manual-date').fill('1986.5.20');
+  await page.locator('#date-form button[type="submit"]').click();
   await settle(page);
   if (!(await page.locator('#date-on').isChecked())) errors.push(`${at}: the switch did not turn on on 出游纪念`);
   const tripAfter = await snapshot(page);
-  for (const part of ['stage', 'filters', 'frames', 'size']) {
+  for (const part of ['stage', 'filters', 'frames', 'size', 'photo']) {
     if (tripAfter[part] !== tripBefore[part]) errors.push(`${at}: turning the date on changed ${part}`);
   }
   const hint = await page.locator('#bar-hint').textContent();
-  if (!hint.includes('今天')) errors.push(`${at}: a photo without a date did not say today is used (${JSON.stringify(hint)})`);
+  if (!hint.includes('1986.5.20')) errors.push(`${at}: the typed capture date was not used (${JSON.stringify(hint)})`);
 
   const tripExportOn = await readResult();
   if (tripExportOff.size !== tripExportOn.size) {

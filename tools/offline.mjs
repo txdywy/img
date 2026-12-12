@@ -22,13 +22,21 @@ const server = createServer(async (request, response) => {
     return;
   }
   const scoped = pathname.startsWith('/img/') ? pathname.slice('/img'.length) : pathname;
+  if (scoped === '/' && url.searchParams.has('maintenance')) {
+    response.writeHead(200, {'content-type': types['.html'], 'cache-control': 'no-store'});
+    response.end('<title>Maintenance</title>');
+    return;
+  }
   const local = resolve(docs, '.' + scoped + (scoped.endsWith('/') ? 'index.html' : ''));
   if (!local.startsWith(docs + sep)) {
     response.writeHead(404).end();
     return;
   }
   try {
-    const data = await readFile(local);
+    let data = await readFile(local);
+    if (scoped === '/' && url.searchParams.has('broken-release')) {
+      data = data.toString().replace(/app\.[a-f0-9]{12}\.js/, 'app.000000000000.js');
+    }
     response.writeHead(200, {'content-type': types[extname(local)] || 'application/octet-stream', 'cache-control': 'no-store'});
     response.end(data);
   } catch {
@@ -60,7 +68,7 @@ try {
       await page.goto(origin + prefix);
       await waitFor(page, () => window.frameAppReady && !!navigator.serviceWorker.controller, prefix + ' worker did not activate');
       const snapshot = await page.evaluate(async prefix => {
-        const cache = await caches.open('shiguang-shell-v5:' + prefix);
+        const cache = await caches.open('shiguang-shell-v6:' + prefix);
         return (await cache.keys()).map(request => new URL(request.url).pathname).sort();
       }, prefix);
       assert.ok(snapshot.includes(prefix), prefix + ' missing the cached HTML');
@@ -75,6 +83,10 @@ try {
       await waitFor(page, () => window.frameAppReady === true, prefix + ' cached app did not start after partial response');
       console.log(`OK: ${prefix} warm navigation with stalled HTML body opened in ${Math.round(performance.now() - start)} ms`);
 
+      for (const failure of ['broken-release', 'maintenance']) {
+        await page.goto(origin + prefix + '?' + failure, {waitUntil: 'domcontentloaded', timeout: 5500});
+        assert.equal(await page.evaluate(() => window.frameAppReady), true, prefix + ' lost the editor during ' + failure);
+      }
       await context.setOffline(true);
       const response = await page.reload({waitUntil: 'domcontentloaded'});
       assert.ok(response && response.ok() && response.fromServiceWorker(), prefix + ' offline navigation missed the worker');

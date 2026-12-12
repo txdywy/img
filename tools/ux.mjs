@@ -148,8 +148,11 @@ function cardsInView() {
   }).map(card => card.dataset.frame);
 }
 
-async function importPhoto(page, file) {
-  await page.setInputFiles('#file', file);
+async function importPhoto(page, file, throughPicker = false) {
+  if (throughPicker) {
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#bar-main').click()]);
+    await picker.setFiles(file);
+  } else await page.setInputFiles('#file', file);
   const ok = await waitFor(page, () => ['保存照片', '做好照片'].includes(document.querySelector('#bar-main-text').textContent)
     && !document.querySelector('#save').disabled && !document.querySelector('#bar-main').disabled);
   await settle(page);
@@ -193,7 +196,7 @@ async function phoneFlow(setup, photos) {
     if (accept !== 'image/*') errors.push(`${at}: Android photo picker asks for ${accept}, which opens a file manager on many phones`);
   }
   await shoot(page, setup, '1-start');
-  if (!(await importPhoto(page, photos.landscape))) errors.push(`${at}: the photo did not open`);
+  if (!(await importPhoto(page, photos.landscape, true))) errors.push(`${at}: the photo did not open`);
 
   // 1. A whole row of frames is visible under the preview right after choosing a photo.
   let seen = await page.evaluate(cardsInView);
@@ -212,7 +215,6 @@ async function phoneFlow(setup, photos) {
     await settle(page);
     seen = await page.evaluate(cardsInView);
     if (!seen.length) errors.push(`${at}: no whole frame card shown after selecting the first photo`);
-    await page.evaluate(() => window.scrollTo(0, 0));
   }
   notes.push(`${at}: stage ${await page.evaluate(() => document.querySelector('#stage').offsetHeight)}px, ${seen.length} cards in view`);
   await shoot(page, setup, '2-picked');
@@ -355,6 +357,11 @@ async function phoneFlow(setup, photos) {
 
   // Keep keyboard navigation in the phone sheet until it closes.
   await page.locator('#adjust summary').click();
+  await page.locator('#dock-tools[aria-modal="true"]').waitFor({state: 'attached'});
+  if (await page.getByRole('dialog', {name: /调整照片/}).count() !== 1
+      || await page.getByRole('button', {name: '换照片', exact: true}).count()) {
+    errors.push(`${at}: the adjustment sheet exposes background controls to screen readers`);
+  }
   const doneButton = page.locator('#adjust [data-close-sheet]');
   await doneButton.focus();
   await page.keyboard.press('Tab');

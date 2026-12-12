@@ -2,8 +2,7 @@
 // stay fixed:
 // 1. Only the moment a photo was taken counts as its date (a 1976 scan too; the day a
 //    file was last changed does not). A photo without one, chosen while 加日期 is on,
-//    gets no date by itself: the switch shows off and the page says why. One tap prints
-//    today and says so.
+//    gets no date by itself. The user can enter the date, choose today or keep it blank.
 // 2. After a new photo, 改字's date box on 出游纪念 shows the new photo's date; a photo
 //    without one leaves the box empty, and writing a date there puts it on.
 // 3. A share that finishes late does not mark a newer, unsaved photo as saved, and an
@@ -45,16 +44,19 @@ function exifBlock(taken, tag = 0x9003) {
   return Buffer.concat([head, body]);
 }
 
-async function photo(page, color, taken, tag) {
-  const data = await page.evaluate(color => {
+async function photo(page, color, taken, tag, size = [1200, 900]) {
+  const data = await page.evaluate(({color, size}) => {
     const canvas = document.createElement('canvas');
-    canvas.width = 1200;
-    canvas.height = 900;
+    [canvas.width, canvas.height] = size;
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = color;
-    ctx.fillRect(0, 0, 1200, 900);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (canvas.width > 4096) {
+      ctx.fillStyle = '#26bc59';
+      ctx.fillRect(canvas.width * .65, 0, canvas.width * .35, canvas.height);
+    }
     return canvas.toDataURL('image/jpeg', .9).split(',')[1];
-  }, color);
+  }, {color, size});
   const jpeg = Buffer.from(data, 'base64');
   const buffer = taken ? Buffer.concat([jpeg.subarray(0, 2), exifBlock(taken, tag), jpeg.subarray(2)]) : jpeg;
   return {name: 'photo.jpg', mimeType: 'image/jpeg', buffer};
@@ -108,6 +110,7 @@ const state = page => page.evaluate(() => ({
 }));
 async function toggle(page, want) {
   await page.locator('#date-switch').click();
+  if (want && await page.locator('#date-dialog').isVisible()) await page.locator('#date-today').click();
   if (!(await waitFor(page, want => document.getElementById('date-on').checked === want, want))) {
     failed.push(`the date switch did not turn ${want ? 'on' : 'off'}`);
   }
@@ -364,6 +367,47 @@ async function toggle(page, want) {
   await context.close();
 }
 
+// A small photo must fill the available space in the enlarged preview.
+{
+  const {context, page} = await newPage();
+  await page.setInputFiles('#file', await photo(page, '#4c78c8', null, null, [160, 120]));
+  await ready(page);
+  const preview = await page.locator('#preview').boundingBox();
+  await page.locator('#dock-view').click();
+  const big = await page.locator('#frame-preview').boundingBox();
+  if (big.width < preview.width || big.height < preview.height) failed.push('Small photo: 看大图 shrank the preview');
+  await page.locator('#frame-dialog form button').click();
+  await context.close();
+}
+
+// A rotated panorama still uses the quality and placement available in the source.
+{
+  const {context, page} = await newPage();
+  await page.setInputFiles('#file', await photo(page, '#b34b56', null, null, [6400, 1600]));
+  await ready(page);
+  await page.locator('#adjust summary').click();
+  await page.locator('#ratio-choices [data-ratio="1"]').click();
+  await page.locator('#fit-choices [data-fit="cover"]').click();
+  await page.locator('#rotate').click();
+  for (let n = 0; n < 5; n++) await page.locator('#position-y [data-step="10"]').click();
+  await page.locator('#adjust [data-close-sheet]').click();
+  await page.locator('#bar-main').click();
+  await page.locator('#result-dialog').waitFor({state: 'visible'});
+  const {width, height, green} = await page.locator('#result-image').evaluate(async image => {
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, image.naturalWidth / 2, image.naturalHeight / 2, 1, 1, 0, 0, 1, 1);
+    const [r, g] = ctx.getImageData(0, 0, 1, 1).data;
+    return {width: image.naturalWidth, height: image.naturalHeight, green: g > r + 70};
+  });
+  if (width !== height || width < 1950 || !green) {
+    failed.push(`Rotated panorama: expected a sharp square with the right-hand end in view (${width} × ${height}, green=${green})`);
+  }
+  await context.close();
+}
+
 await browser.close();
 server.close();
 console.log(`${engine}:\n${seen.join('\n')}`);
@@ -371,4 +415,4 @@ if (failed.length) {
   console.error(`Failed:\n${failed.join('\n')}`);
   process.exit(1);
 }
-console.log(`OK (${engine}): photo dates, 改字 date, save state and a photo that does not open behave as the retest asked`);
+console.log(`OK (${engine}): photo dates, save state, image preflight, full-view size and crop quality`);

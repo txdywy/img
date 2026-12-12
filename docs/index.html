@@ -20,9 +20,9 @@
   <meta itemprop="image" content="https://img.hackx64.eu.org/assets/share.jpg">
   <meta name="format-detection" content="telephone=no">
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./assets/style.36c48d7101ac.css">
+  <link rel="stylesheet" href="./assets/style.6e1f1d432260.css">
   <link rel="preload" as="image" href="./assets/example.webp" type="image/webp">
-  <script type="module" src="./assets/app.d87945c57b0d.js"></script>
+  <script type="module" src="./assets/app.b67c7eaa6944.js"></script>
   <script src="./assets/old.65b4b77aeb64.js" defer></script>
 </head>
 <body>
@@ -79,7 +79,7 @@
               <details class="sheet adjust" id="adjust">
                 <summary><svg class="icon"><use href="#i-adjust"/></svg> <span class="wide-only">调整照片</span><span class="phone-only">调整</span> <span class="chevron" aria-hidden="true"></span></summary>
                 <div class="sheet-body adjust-body" role="group" aria-label="调整照片">
-                  <p class="sheet-title">调整照片 <span>（不调也可以）</span></p>
+                  <p class="sheet-title" id="adjust-title">调整照片 <span>（不调也可以）</span></p>
                   <p class="choice-title" id="ratio-title">照片形状</p>
                   <div class="choices shapes" id="ratio-choices" role="group" aria-labelledby="ratio-title">
                     <button type="button" class="choice" data-ratio="original" aria-label="照原样，跟原照片一样"><span class="shape shape-original" aria-hidden="true"></span>照原样</button>
@@ -117,7 +117,7 @@
               <details class="sheet words" id="words" hidden>
                 <summary><svg class="icon"><use href="#i-text"/></svg> <span class="wide-only" id="words-summary">改相框上的字</span><span class="phone-only">改字</span> <span class="chevron" aria-hidden="true"></span></summary>
                 <div class="sheet-body words-body" role="group" aria-label="相框上的字">
-                  <p class="sheet-title">相框上的字</p>
+                  <p class="sheet-title" id="words-title">相框上的字</p>
                   <label class="check"><input type="checkbox" id="caption-on" checked> <span id="caption-on-text">加一句祝福</span></label>
                   <div class="caption-fields" id="caption-fields">
                     <label for="caption-text" id="caption-text-label">祝福语</label>
@@ -143,7 +143,7 @@
               <p id="status-help-text"></p>
             </details>
           </div>
-          <div class="sheet-backdrop" id="sheet-backdrop" hidden></div>
+          <div class="sheet-backdrop" id="sheet-backdrop" aria-hidden="true" hidden></div>
         </div>
       </section>
 
@@ -221,6 +221,21 @@
         <canvas id="corner-preview" role="img" aria-label="相框左上角花纹参考"></canvas>
       </details>
       <form method="dialog"><button class="button primary" autofocus>返回挑相框</button></form>
+    </div>
+  </dialog>
+
+  <dialog id="date-dialog" aria-labelledby="date-dialog-title">
+    <div class="dialog-inner">
+      <h2 id="date-dialog-title">这张照片没有拍摄日期</h2>
+      <form id="date-form" class="date-form">
+        <label for="manual-date">填写拍照那天</label>
+        <input id="manual-date" type="text" required maxlength="16" autocomplete="off" placeholder="例如 1986.5.20" autofocus>
+        <div class="result-actions">
+          <button class="button primary" type="submit">印上日期</button>
+          <button class="button secondary" id="date-today" type="button">用今天</button>
+        </div>
+      </form>
+      <form method="dialog"><button class="button secondary">先不加</button></form>
     </div>
   </dialog>
 
