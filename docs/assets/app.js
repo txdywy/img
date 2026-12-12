@@ -38,9 +38,10 @@ const tileHeight = 116;
 const listSize = 6;
 const previewEdge = 1200;
 const maxImportSize = 50 * 1024 * 1024;
-// Decoded pixels take about four bytes each. Keep common 48 MP phone photos,
+// Decoded pixels take about four bytes each. Keep 48 MP iPhone photos (8064×6048)
+// and the 50 MP mode of many Android phones (8192×6144, 50.3 million pixels),
 // but reject much larger known dimensions before they reach Image decoding.
-const phoneImportPixels = 50000000;
+const phoneImportPixels = 52000000;
 const desktopImportPixels = 80000000;
 const exportEdge = 4096;
 const exportPixels = 16000000;
