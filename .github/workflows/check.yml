@@ -79,7 +79,8 @@ jobs:
   # 1.49's WebKit build and its system libraries match Ubuntu 24.04, not 26.04.
   webkit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The tests take about four minutes; the rest is room for a slow package mirror.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

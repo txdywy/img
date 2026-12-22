@@ -18,7 +18,7 @@ function serve(root) {
     const path = normalize(new URL(request.url, 'http://x').pathname).replace(/^(\.\.[/\\])+/, '');
     try {
       const body = await readFile(join(root, path.endsWith('/') ? path + 'index.html' : path));
-      response.writeHead(200, {'content-type': types[extname(path)] || 'application/octet-stream'});
+      response.writeHead(200, {'content-type': types[extname(path)] || 'text/html; charset=utf-8'});
       response.end(body);
     } catch {
       response.writeHead(404).end();
