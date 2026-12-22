@@ -59,6 +59,8 @@ const isWeChat = /MicroMessenger/i.test(navigator.userAgent);
 const longPressSave = isWeChat || /\bQQ\/|Weibo|DingTalk|AlipayClient/i.test(navigator.userAgent);
 const isAndroid = /Android|HarmonyOS|OpenHarmony/i.test(navigator.userAgent);
 const coarsePointer = window.matchMedia('(pointer: coarse)');
+// WeChat and the like on a computer: there is no finger to press with, the mouse's right button saves.
+const rightClickSave = longPressSave && !isApple && !isAndroid && !coarsePointer.matches;
 // The phone layout: preview pinned on top, one big button at the bottom.
 const phoneLayout = window.matchMedia('(max-width: 46rem)');
 // The preview stays pinned on phones tall enough for it (layoutPage decides, see steadyHeight).
@@ -210,7 +212,7 @@ function updateBar() {
     : isUserPhoto ? make : '从相册选照片';
   $('bar-icon').firstElementChild.setAttribute('href', isUserPhoto ? '#i-save' : '#i-photo');
   // Short enough to stay on one line, even with large text.
-  const problem = $('save-status').textContent ? '没做好，请再点一次保存' : importProblem;
+  const problem = $('save-status').textContent ? `没做好，再点「${make}」` : importProblem;
   const hint = $('bar-hint');
   const pending = madeNotSaved && !resultDialog.hasAttribute('open');
   hint.textContent = problem || (savedNote ? '✓ 已保存，还可以再换相框'
@@ -362,11 +364,34 @@ function drawTile(canvas, frame) {
   paint(canvas, thumbSource, frame, settings, tile);
 }
 
-function refreshGalleryPreviews(kind = '') {
-  for (const button of grid.children) {
-    const frame = byId.get(button.dataset.frame);
-    if (!kind || frame.caption === kind) drawTile(button.querySelector('canvas'), frame);
+// Drawing all 39 cards at once holds up a slower phone for a moment after every tap.
+// So the big preview goes first, then the cards in sight, then the rest, a few per frame.
+const staleTiles = new Set();
+const tileBudget = 8;
+let tileFrame = 0;
+
+function queueTiles(buttons) {
+  for (const button of buttons) staleTiles.add(button);
+  if (!tileFrame && staleTiles.size) tileFrame = requestAnimationFrame(drawStaleTiles);
+}
+
+function drawStaleTiles() {
+  tileFrame = 0;
+  const start = performance.now();
+  const queue = Array.from(staleTiles).map(button => {
+    const {top, bottom} = button.getBoundingClientRect();
+    return {button, hidden: bottom < 0 || top > window.innerHeight};
+  });
+  for (const {button} of queue.filter(item => !item.hidden).concat(queue.filter(item => item.hidden))) {
+    staleTiles.delete(button);
+    drawTile(button.querySelector('canvas'), byId.get(button.dataset.frame));
+    if (performance.now() - start > tileBudget) break;
   }
+  if (staleTiles.size) tileFrame = requestAnimationFrame(drawStaleTiles);
+}
+
+function refreshGalleryPreviews(kind = '') {
+  queueTiles(Array.from(grid.children).filter(button => !kind || byId.get(button.dataset.frame).caption === kind));
 }
 
 function visibleFrames() {
@@ -385,12 +410,20 @@ function drawGallery() {
   more.setAttribute('aria-expanded', String(expanded));
   more.firstChild.textContent = expanded ? '收起相框 ' : `查看更多相框（还有 ${items.length - shown.length} 款） `;
   const entries = document.createDocumentFragment();
+  const later = [];
+  staleTiles.clear();
   for (const frame of shown) {
     const button = makeButton('frame', '');
     button.dataset.frame = frame.id;
     const canvas = document.createElement('canvas');
     canvas.setAttribute('aria-hidden', 'true');
-    drawTile(canvas, frame);
+    if (entries.children.length < listSize) drawTile(canvas, frame);
+    else {
+      // Its size now, its picture in a moment, so the cards do not move when it comes.
+      canvas.width = Math.round(tileWidth * pixelRatio());
+      canvas.height = Math.round(tileHeight * pixelRatio());
+      later.push(button);
+    }
     const thumbnail = document.createElement('span');
     thumbnail.className = 'thumbnail';
     thumbnail.append(canvas);
@@ -405,6 +438,7 @@ function drawGallery() {
   }
   grid.textContent = '';
   grid.appendChild(entries);
+  queueTiles(later);
   updateFrameSelection();
   scheduleLayout();
 }
@@ -582,6 +616,8 @@ async function importPhoto(file) {
     originalPhoto = photo.original;
     editVersion++;
     closeDialog(resultDialog);
+    // 看大图 would keep showing the last photo.
+    closeDialog($('frame-dialog'));
     if (dateDialog) closeDialog(dateDialog);
     clearResult();
     stamp.taken = metadata.date;
@@ -805,7 +841,8 @@ function syncSheetModal() {
     tools.setAttribute('role', 'dialog');
     tools.setAttribute('aria-modal', 'true');
     tools.setAttribute('aria-labelledby', title.id);
-    restoreSheetBackground = isolateOutside(activeSheet, $('sheet-backdrop'));
+    // The preview stays in reach above the sheet: 调整 says the photo can be dragged there.
+    restoreSheetBackground = isolateOutside(activeSheet, $('sheet-backdrop'), stage);
   } else {
     tools.removeAttribute('role');
     tools.removeAttribute('aria-modal');
@@ -831,6 +868,11 @@ for (const sheet of sheets) {
   sheet.querySelector('[data-close-sheet]').addEventListener('click', () => closeSheet(sheet));
 }
 $('sheet-backdrop').addEventListener('click', () => sheets.forEach(sheet => closeSheet(sheet)));
+// On phones the preview lies above the backdrop. A tap on it is a tap outside too,
+// unless the photo can be dragged there.
+stage.addEventListener('click', () => {
+  if (activeSheet && phoneLayout.matches && !crop) closeSheet(activeSheet);
+});
 document.addEventListener('keydown', event => {
   const open = sheets.find(sheet => sheet.open);
   if (!open || event.defaultPrevented || document.querySelector('dialog[open]')) return;
@@ -974,6 +1016,7 @@ function holdToSave() {
 
 // What a long press offers is called differently on each phone and iOS version.
 function holdLead() {
+  if (rightClickSave) return '用鼠标右键点一下成品照片，选「另存为」或「保存图片」，就存到电脑里了。';
   if (isWeChat) return '用手指按住成品照片不放，选「发送给朋友」就能发给家人；选「保存图片」就存进相册。';
   return longPressSave
     ? '用手指按住成品照片不放，选「保存图片」，就存进相册了。'
@@ -1012,7 +1055,8 @@ function showResult(opener) {
   const lead = $('result-lead');
   lead.classList.remove('saved');
   // Honest about the one step that is left: the photo is made, not yet saved.
-  $('result-title').textContent = isWeChat ? '按住照片，发给家人或保存'
+  $('result-title').textContent = rightClickSave ? '还差一步：右键点照片保存'
+    : isWeChat ? '按住照片，发给家人或保存'
     : hold ? '还差一步：按住照片保存' : '还差一步：把照片存好';
   lead.textContent = hold ? holdLead()
     : shareFirst ? '点下面的「保存到相册」，在弹出的菜单里选「存储图像」。'
@@ -1029,12 +1073,15 @@ function showResult(opener) {
 
 // The folded help under the window answers the question this way of saving raises.
 function showResultHelp(hold, shareFirst) {
-  const [title, text] = longPressSave
+  const [title, text] = rightClickSave
+    ? ['右键没有保存？', '在微信窗口上方的菜单里选「在默认浏览器打开」，再选一次照片，做好后下载。']
+    : longPressSave
     ? ['按住照片没反应？', '点右上角的「···」，选「在浏览器打开」（iPhone 上是「在 Safari 中打开」），再选一次照片，做好后保存。']
     : hold ? ['按住照片没反应？', '点「下载到文件」，照片会存进「文件」App 的「下载项」。']
     : shareFirst ? ['找不到照片？', '选了「存储图像」的，在「照片」App 里。点「下载到文件」存的，在「文件」App 的「下载项」里，名字以「拾光相框」开头。']
     : isApple ? ['找不到照片？', '在「文件」App 的「下载项」里，名字以「拾光相框」开头。']
-    : ['找不到照片？', '在浏览器的「下载」里，或手机「文件管理」的「下载」文件夹里，名字以「拾光相框」开头。手机相册里一般也能看到。'];
+    : ['找不到照片？', '在浏览器的「下载」里，或手机「文件管理」的「下载」文件夹里，名字以「拾光相框」开头。手机相册里一般也能看到。'
+      + (coarsePointer.matches ? '都没有的话，按住上面的成品照片，选「保存图片」或「下载图片」。' : '')];
   $('result-help').open = false;
   $('result-help-title').textContent = title;
   $('result-help-text').textContent = text;
@@ -1148,7 +1195,7 @@ async function exportPhoto(opener) {
     openResultFor(opener);
     track('photo_exported');
   } catch {
-    if (current()) $('save-status').textContent = '这次没做好。可以再点一次保存试试，或换一张较小的照片。';
+    if (current()) $('save-status').textContent = '这次没做好。可以再点一次「做好这张照片」，或换一张较小的照片。';
   } finally {
     release(canvas);
     exporting = false;
@@ -1157,7 +1204,11 @@ async function exportPhoto(opener) {
 }
 
 function openResultFor(opener) {
-  if (document.querySelector('dialog[open]') || (activeSheet && phoneLayout.matches)) return;
+  if (document.querySelector('dialog[open]') || (activeSheet && phoneLayout.matches)) {
+    // Something else was opened meanwhile. Don't cover it; the page says the photo still waits to be saved.
+    madeNotSaved = !savedNote;
+    return;
+  }
   showResult(opener);
   if (opener === barMain && savesDirectly()) download.click();
 }
@@ -1355,6 +1406,7 @@ function syncCaption() {
   $('caption-text').placeholder = labels.placeholder;
   $('caption-text').value = state.text;
   $('caption-clear').disabled = !state.text;
+  $('caption-clear').setAttribute('aria-label', `清空${labels.text}，重新写`);
   $('caption-date').value = stampText();
   // 出游纪念: a photo without a taken date can still get one written here.
   $('caption-date-row').hidden = !(kind === 'travel' && stampWanted(selected));
@@ -1465,8 +1517,9 @@ $('date-on').addEventListener('change', event => {
   if (on && !stamp.taken && dateDialog) {
     event.target.checked = false;
     $('date-dialog-title').textContent = stamp.status === 'unreadable' ? '这张照片没读到拍摄日期' : '这张照片没有拍摄日期';
-    manualDate.value = stamp.typed || '';
-    manualDate.setCustomValidity('');
+    // The date chosen earlier for this photo, today included, is still there to keep or change.
+    manualDate.value = stampText();
+    showDateProblem('');
     openDialog(dateDialog, event.target);
     return;
   }
@@ -1477,14 +1530,22 @@ $('date-on').addEventListener('change', event => {
   setStamp(on);
 });
 
+// Said under the box: some built-in browsers never show the browser's own error bubble.
+function showDateProblem(message) {
+  $('date-error').textContent = message;
+  manualDate.setAttribute('aria-invalid', String(Boolean(message)));
+}
+
 if (manualDate) {
-  manualDate.addEventListener('input', () => manualDate.setCustomValidity(''));
+  manualDate.addEventListener('input', () => showDateProblem(''));
   $('date-form').addEventListener('submit', event => {
     event.preventDefault();
     const date = parsePhotoDay(manualDate.value);
-    if (!date) {
-      manualDate.setCustomValidity('请输入有效的拍摄日期，例如 1986.5.20。');
-      manualDate.reportValidity();
+    const now = localDay();
+    const future = date && (date.year - now.year || date.month - now.month || date.day - now.day) > 0;
+    if (!date || future) {
+      showDateProblem(future ? '这一天还没到，请再看看年份。' : '请写上年、月、日，例如 1986.5.20。');
+      manualDate.focus();
       return;
     }
     stamp.typed = `${date.year}.${date.month}.${date.day}`;
@@ -1634,6 +1695,7 @@ window.addEventListener('beforeunload', event => {
 function helpSave() {
   const make = savesDirectly() ? '保存照片' : phoneLayout.matches ? '做好照片' : '做好这张照片';
   $('help-save').textContent = savesDirectly() ? `满意了就点「${make}」，照片会存进手机的「下载」。`
+    : rightClickSave ? `满意了就点「${make}」，再用鼠标右键点照片，选「另存为」或「保存图片」。`
     : isWeChat ? `满意了就点「${make}」，再用手指按住照片，选「发送给朋友」或「保存图片」。`
     : longPressSave ? `满意了就点「${make}」，再用手指按住照片，选「保存图片」。`
     : isApple ? `满意了就点「${make}」，再按提示存进相册。`
@@ -1657,8 +1719,8 @@ loadImage('./assets/example.webp').then(sample => {
   setImage(sample);
   updateBar();
   syncOptions();
-  refreshGalleryPreviews();
   requestPreview();
+  refreshGalleryPreviews();
 }).catch(() => {
   $('preview-label').textContent = '等待选图';
 });

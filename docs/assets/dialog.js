@@ -6,13 +6,15 @@ const layers = [];
 let ownBacks = 0;
 
 // Keep background controls out of both keyboard navigation and screen-reader browsing.
-export function isolateOutside(container, dismissArea) {
+// inert also stops fingers, so an area that must still be touched (it holds nothing to
+// focus) is only hidden from screen readers.
+export function isolateOutside(container, dismissArea, touchArea) {
   const changed = [];
   for (let element = container; element !== document.body; element = element.parentElement) {
     for (const sibling of element.parentElement.children) {
       if (sibling === element || sibling === dismissArea) continue;
       changed.push([sibling, sibling.hasAttribute('inert'), sibling.getAttribute('aria-hidden')]);
-      sibling.setAttribute('inert', '');
+      if (sibling !== touchArea) sibling.setAttribute('inert', '');
       sibling.setAttribute('aria-hidden', 'true');
     }
   }

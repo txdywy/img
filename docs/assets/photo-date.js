@@ -9,8 +9,12 @@ const byteString = (view, start, size) => {
   return value;
 };
 
+// Also takes what people really type: 1986年5月20日, 1986-5-20, 19860520, spaces, and the
+// 。 and full-width digits a Chinese keyboard gives.
 export function parsePhotoDay(text) {
-  const match = /^(\d{4})[.\/:-](\d{1,2})[.\/:-](\d{1,2})$/.exec(text.trim());
+  const plain = text.replace(/[\uff10-\uff19]/g, digit => String.fromCharCode(digit.charCodeAt(0) - 0xfee0)).trim();
+  const match = /^(\d{4})(\d{2})(\d{2})$/.exec(plain)
+    || /^(\d{4})\s*[年.\/:\-。．、，,－—\s]\s*(\d{1,2})\s*[月.\/:\-。．、，,－—\s]\s*(\d{1,2})\s*[日号]?$/.exec(plain);
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);

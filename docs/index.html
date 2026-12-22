@@ -5,6 +5,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; script-src 'self' https://www.googletagmanager.com https://static.cloudflareinsights.com; img-src 'self' blob: data: https://www.googletagmanager.com https://*.google-analytics.com; connect-src 'self' https://cloudflareinsights.com https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#fcf8f1">
+  <!-- Phones in dark mode must not recolour the page: the frames' colours have to be true. -->
+  <meta name="color-scheme" content="only light">
   <meta name="description" content="拾光相框，免费的在线照片相框。选照片、挑相框、保存到设备，所有处理都在浏览器内完成。">
   <title>拾光相框 · 为喜欢的照片，挑一款相框</title>
   <link rel="canonical" href="https://img.hackx64.eu.org/">
@@ -20,9 +22,11 @@
   <meta itemprop="image" content="https://img.hackx64.eu.org/assets/share.jpg">
   <meta name="format-detection" content="telephone=no">
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./assets/style.6e1f1d432260.css">
+  <!-- The picture for a home-screen shortcut. Outside assets/, which holds only what the offline copy needs. -->
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="stylesheet" href="./assets/style.201275704138.css">
   <link rel="preload" as="image" href="./assets/example.webp" type="image/webp">
-  <script type="module" src="./assets/app.b67c7eaa6944.js"></script>
+  <script type="module" src="./assets/app.b2d93144a527.js"></script>
   <script src="./assets/old.65b4b77aeb64.js" defer></script>
 </head>
 <body>
@@ -227,9 +231,10 @@
   <dialog id="date-dialog" aria-labelledby="date-dialog-title">
     <div class="dialog-inner">
       <h2 id="date-dialog-title">这张照片没有拍摄日期</h2>
-      <form id="date-form" class="date-form">
+      <form id="date-form" class="date-form" novalidate>
         <label for="manual-date">填写拍照那天</label>
-        <input id="manual-date" type="text" required maxlength="16" autocomplete="off" placeholder="例如 1986.5.20" autofocus>
+        <input id="manual-date" type="text" inputmode="decimal" required maxlength="16" autocomplete="off" enterkeyhint="done" placeholder="例如 1986.5.20" aria-describedby="date-error" autofocus>
+        <p class="date-error" id="date-error" role="alert"></p>
         <div class="result-actions">
           <button class="button primary" type="submit">印上日期</button>
           <button class="button secondary" id="date-today" type="button">用今天</button>

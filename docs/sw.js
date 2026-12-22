@@ -6,7 +6,7 @@ var ASSETS = PAGE + 'assets/';
 // Bump the shell cache epoch when publishing a changed worker, so its install
 // cannot compete with a still-active predecessor. Normal asset releases need no bump.
 var SCOPE_PATH = new URL(PAGE).pathname;
-var CACHE = 'shiguang-shell-v6:' + SCOPE_PATH;
+var CACHE = 'shiguang-shell-v7:' + SCOPE_PATH;
 var pendingSave = Promise.resolve();
 var nextNavigation = 0;
 var latestSaved = 0;
@@ -101,13 +101,24 @@ async function gather(cache, html, signal, cacheOnly) {
   return {wanted: wanted, staged: staged};
 }
 
+// A cold page is still streaming to the browser while it is read here. If that
+// connection stalls, give up, or every later save would wait behind this one.
+function pageText(response) {
+  return new Promise(function (resolve, reject) {
+    var timer = setTimeout(function () { reject(new Error('Stalled page')); }, 20000);
+    response.text().then(resolve, reject).then(function () { clearTimeout(timer); });
+  });
+}
+
 function queueSave(response, navigation) {
+  var text = pageText(response.clone());
+  text.catch(function () {});
   var task = pendingSave.then(async function () {
     // Navigation A can finish its network request after newer navigation B.
     // A must not even stage assets if B has already published a complete shell.
     if (navigation <= latestSaved) return false;
+    var html = await text;
     var cache = await caches.open(CACHE);
-    var html = await response.clone().text();
     var controller = new AbortController();
     var timer = setTimeout(function () { controller.abort(); }, 20000);
     try {
@@ -225,7 +236,7 @@ function networkFirst(event) {
   var cacheAnswer = new Promise(function (resolve) {
     softTimer = setTimeout(function () {
       cached.then(function (response) { if (response) resolve(response); });
-    }, 2500);
+    }, 1200);
   });
   // A hanging connection must not block a complete cached release. A late
   // network response can still update the next navigation after verification.

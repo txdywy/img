@@ -408,6 +408,106 @@ async function toggle(page, want) {
   await context.close();
 }
 
+// 调整 on a phone: the photo can be dragged in the preview above the sheet, as the sheet
+// says; with nothing cut off, a tap on the preview closes the sheet like any tap outside.
+{
+  const {context, page} = await newPage();
+  await page.setInputFiles('#file', await photo(page, '#4c78c8', null, null, [2400, 1200]));
+  await ready(page);
+  await page.locator('#adjust summary').click();
+  await page.locator('#dock-tools[aria-modal="true"]').waitFor({state: 'attached'});
+  await page.locator('#ratio-choices [data-ratio="1"]').click();
+  await page.locator('#fit-choices [data-fit="cover"]').click();
+  await page.waitForTimeout(200);
+  const at = await page.evaluate(() => {
+    const photo = document.querySelector('#preview').getBoundingClientRect();
+    return {x: photo.left + photo.width / 2, y: photo.top + photo.height / 2};
+  });
+  const edges = () => page.evaluate(() => [...document.querySelectorAll('#position-x button')].map(button => button.getAttribute('aria-disabled')).join());
+  const before = await edges();
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x - 100, at.y, {steps: 5});
+  await page.mouse.move(at.x - 400, at.y, {steps: 5});
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const after = await edges();
+  seen.push(`调整 open, photo dragged left: move buttons at an edge ${before} -> ${after}`);
+  if (before !== 'false,false' || after !== 'true,false') failed.push(`调整: dragging the photo above the sheet does not move it (${before} -> ${after})`);
+  if (!(await page.evaluate(() => document.querySelector('#adjust').open))) failed.push('调整: dragging the photo closed the sheet');
+  await page.locator('#reset').click();
+  await page.waitForTimeout(200);
+  await page.mouse.click(at.x, at.y);
+  if (!(await waitFor(page, () => !document.querySelector('#adjust').open))) failed.push('调整: a tap on the preview does not close the sheet');
+  await context.close();
+}
+
+// Every card follows a change, also those drawn a little later.
+{
+  const {context, page} = await newPage();
+  await page.setInputFiles('#file', await photo(page, '#4c78c8', null, null, [1600, 800]));
+  await ready(page);
+  await page.locator('#more').click();
+  const drawn = wide => waitFor(page, wide => {
+    const cards = [...document.querySelectorAll('#frames canvas')];
+    return cards.length === 39 && cards.every(canvas => (canvas.width > canvas.height) === wide
+      && canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data[2] > 150);
+  }, wide);
+  if (!(await drawn(true))) failed.push('cards: not all 39 frames show the photo');
+  await page.locator('#adjust summary').click();
+  await page.locator('#rotate').click();
+  if (!(await drawn(false))) failed.push('cards: not all 39 frames follow 转一下');
+  await context.close();
+}
+
+// The photo is finished while the help is open: it must not vanish without a word.
+{
+  const {context, page} = await newPage(() => {
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+      return toBlob.call(this, blob => { window.finishExport = () => callback(blob); }, ...args);
+    };
+  });
+  await page.setInputFiles('#file', await photo(page, '#c8784c'));
+  await ready(page);
+  await page.locator('#bar-main').click();
+  await waitFor(page, () => typeof window.finishExport === 'function');
+  await page.locator('#help-open').click();
+  await page.evaluate(() => window.finishExport());
+  await ready(page);
+  if (await page.locator('#result-dialog').isVisible()) failed.push('3: the finished photo covers the help');
+  await page.locator('#help-dialog form button').click();
+  const hint = await text(page, '#bar-hint');
+  if (!hint.includes('还没存好')) failed.push(`3: a photo finished behind the help is not mentioned (${hint})`);
+  await page.locator('#bar-main').click();
+  if (!(await waitFor(page, () => document.querySelector('#result-dialog').open))) failed.push('3: the photo finished behind the help cannot be saved');
+  await context.close();
+}
+
+// WeChat on a computer: the mouse's right button saves, there is nothing to press with a finger.
+if (engine === 'chromium') {
+  const page = await browser.newPage({viewport: {width: 1100, height: 760}, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF'});
+  await page.goto(server.url);
+  await page.setInputFiles('#file', await photo(page, '#c8784c'));
+  await waitFor(page, () => !document.querySelector('#save').disabled);
+  await page.locator('#save').click();
+  await page.locator('#result-dialog').waitFor({state: 'visible'});
+  const words = await page.locator('#result-dialog').innerText();
+  if (!words.includes('右键') || words.includes('手指')) failed.push(`WeChat on a computer: the window says ${words}`);
+  await page.close();
+}
+
+// A phone on its side starts with the tool: the button to choose a photo and the preview.
+{
+  const page = await browser.newPage({viewport: {width: 844, height: 390}, deviceScaleFactor: 2, hasTouch: true});
+  await page.goto(server.url);
+  await waitFor(page, () => window.frameAppReady === true);
+  const top = await page.evaluate(() => ['#pick', '#stage'].map(id => Math.round(document.querySelector(id).getBoundingClientRect().top)));
+  seen.push(`844x390: 从相册选照片 starts at ${top[0]}px, the preview at ${top[1]}px`);
+  if (top[1] > 230) failed.push(`A phone on its side shows the heading instead of the tool (${top})`);
+  await page.close();
+}
+
 await browser.close();
 server.close();
 console.log(`${engine}:\n${seen.join('\n')}`);

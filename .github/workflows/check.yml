@@ -44,6 +44,11 @@ jobs:
             export BEFORE_DOCS="$RUNNER_TEMP/before/docs"
           fi
           node tools/speed.mjs
+      - name: How soon the photo changes after a tap on a slower phone
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/before/docs" ]; then export BEFORE_DOCS="$RUNNER_TEMP/before/docs"; fi
+          node tools/tap.mjs
       - name: Elder-friendly layout checks (phones, large text, zoom, tablets, computers)
         if: always()
         run: node tools/ux.mjs
