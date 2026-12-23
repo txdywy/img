@@ -19,7 +19,7 @@ function basic(text, type = 'text/javascript', status = 200) {
 }
 const page = (...names) => basic(html(...names), 'text/html; charset=utf-8');
 
-function worker(read, cacheNames = []) {
+function worker(read, cacheNames = [], hurry = 1) {
   const handlers = new Map();
   const names = new Set(cacheNames);
   const entries = new Map();
@@ -37,14 +37,15 @@ function worker(read, cacheNames = []) {
     async delete(request) { return entries.delete(request.url); }
   };
   runInNewContext(source, {
-    URL, Response, crypto: webcrypto, AbortController, setTimeout, clearTimeout,
+    URL, Response, crypto: webcrypto, AbortController, clearTimeout,
+    setTimeout: (run, ms) => setTimeout(run, ms / hurry),
     self: {
       location: {origin}, registration: {scope}, skipWaiting() {}, clients: {claim: async () => {}},
       addEventListener: (name, handler) => handlers.set(name, handler)
     },
     caches: {
       open: async name => {
-        assert.equal(name, 'shiguang-shell-v6:/img/');
+        assert.equal(name, 'shiguang-shell-v7:/img/');
         names.add(name);
         return cache;
       },
@@ -233,8 +234,23 @@ test('a truncated warm HTML response immediately uses the previous shell', async
 test('activating drops earlier snapshots of this page and keeps other pages\' caches', async () => {
   const w = worker(() => { throw new Error('no network expected'); }, [
     'shiguang', 'shiguang-shell-v2:/img/', 'shiguang-shell-v3:/img/', 'shiguang-shell-v4:/img/',
-    'shiguang-shell-v5:/img/', 'shiguang-shell-v6:/img/', 'shiguang-shell-v4:/other/', 'someone-else'
+    'shiguang-shell-v6:/img/', 'shiguang-shell-v7:/img/', 'shiguang-shell-v4:/other/', 'someone-else'
   ]);
   await w.activate();
-  assert.deepEqual([...w.names].sort(), ['shiguang-shell-v4:/other/', 'shiguang-shell-v6:/img/', 'someone-else']);
+  assert.deepEqual([...w.names].sort(), ['shiguang-shell-v4:/other/', 'shiguang-shell-v7:/img/', 'someone-else']);
+});
+
+test('a first page whose HTML stalls does not block the offline copy of a later visit', async () => {
+  const content = 'const revision = 1;', name = script(content);
+  const w = worker(url => url === scope ? page(name) : basic(content), [], 100);
+  const stalled = basic(new ReadableStream({
+    start(body) { body.enqueue(new TextEncoder().encode('<!doctype html>')); }
+  }), 'text/html');
+  const first = w.request(scope, 'navigate', Promise.resolve(stalled));
+  // Nothing is saved yet, so the browser gets the page as it arrives.
+  assert.equal((await first.response).status, 200);
+  const second = w.request(scope, 'navigate', Promise.resolve(page(name)));
+  assert.equal(await (await second.response).text(), html(name));
+  await Promise.all([first.done, second.done]);
+  assert.equal(w.entries.get(scope).text, html(name));
 });

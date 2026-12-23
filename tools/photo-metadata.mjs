@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {inspectPhoto, photoDate} from '../docs/assets/photo-date.js';
+import {inspectPhoto, parsePhotoDay, photoDate} from '../docs/assets/photo-date.js';
 
 const date = {year: 2023, month: 10, day: 3};
 function exif(taken = '2023:10:03 14:05:06') {
@@ -106,5 +106,16 @@ test('HEIF/AVIF use only the primary item spatial extent; vague layouts stay unk
     assert.deepEqual([width, height], [8064, 6048]);
     const unknown = await inspectPhoto(make(brand, 0));
     assert.deepEqual([unknown.width, unknown.height], [0, 0]);
+  }
+});
+
+test('a typed date is understood the way people write it', () => {
+  const day = {year: 1986, month: 5, day: 20};
+  for (const text of ['1986.5.20', '1986-05-20', '1986/5/20', '1986年5月20日', '1986年5月20', ' 1986 5 20 ', '1986。5。20',
+    '1986，5，20', '19860520', '１９８６．５．２０', '1986 年 5 月 20 日', '1986年5月20号']) {
+    assert.deepEqual(parsePhotoDay(text), day, text);
+  }
+  for (const text of ['', '86.5.20', '1986.5', '1986.13.1', '1986.2.31', '19860231', '1986年', '春节', '1986.5.20.1']) {
+    assert.equal(parsePhotoDay(text), null, text);
   }
 });

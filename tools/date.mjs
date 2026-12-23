@@ -278,7 +278,13 @@ async function travel() {
   await page.locator('#manual-date').fill('1986.2.31');
   await page.locator('#date-form button[type="submit"]').click();
   if (!(await page.locator('#date-dialog').isVisible())) errors.push(`${at}: an invalid calendar date was accepted`);
-  await page.locator('#manual-date').fill('1986.5.20');
+  // The reason shows on the page itself; not every built-in browser shows an error bubble.
+  if (!(await page.locator('#date-error').innerText()).includes('1986.5.20')) errors.push(`${at}: no reason shown for an invalid date`);
+  await page.locator('#manual-date').fill(`${new Date().getFullYear() + 1}.1.1`);
+  await page.locator('#date-form button[type="submit"]').click();
+  if (!(await page.locator('#date-error').innerText()).includes('还没到')) errors.push(`${at}: a day that has not come yet was accepted`);
+  await page.locator('#manual-date').fill('1986年5月20日');
+  if (await page.locator('#date-error').isVisible()) errors.push(`${at}: the date error stays while a new date is typed`);
   await page.locator('#date-form button[type="submit"]').click();
   await settle(page);
   if (!(await page.locator('#date-on').isChecked())) errors.push(`${at}: the switch did not turn on on 出游纪念`);

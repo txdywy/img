@@ -11,7 +11,8 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The tests take about five minutes; the rest is room for a slow package mirror.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -44,6 +45,11 @@ jobs:
             export BEFORE_DOCS="$RUNNER_TEMP/before/docs"
           fi
           node tools/speed.mjs
+      - name: How soon the photo changes after a tap on a slower phone
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/before/docs" ]; then export BEFORE_DOCS="$RUNNER_TEMP/before/docs"; fi
+          node tools/tap.mjs
       - name: Elder-friendly layout checks (phones, large text, zoom, tablets, computers)
         if: always()
         run: node tools/ux.mjs
@@ -74,7 +80,8 @@ jobs:
   # 1.49's WebKit build and its system libraries match Ubuntu 24.04, not 26.04.
   webkit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The tests take about four minutes; the rest is room for a slow package mirror.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
